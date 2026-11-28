@@ -1732,6 +1732,7 @@ function vList(){
           '<button data-a="book">錯題本</button>'+
           '<button data-a="ana">分析</button>'+
           '<button data-a="sum">錯題彙整與匯出</button>'+
+          '<button data-a="ocean">海域生態</button>'+
         '</div>'+
       '</div>'+
       '<div class="dash-sec">'+
@@ -2208,6 +2209,8 @@ document.addEventListener('click',async e=>{
   if(d.a==='cardview'){await loadCardView(p);scrollTo(0,y);return}
   if(d.a==='expblankall'){await exportBlankPack();return}
   if(d.a==='expbook'){flushSave();await exportMistakeBook();return}
+  // CONTRACT: 同目錄下存在獨立頁面 ocean.html，唯讀 IndexedDB('exam-review') 與 localStorage['exam-theme']。來源: ocean.html::readExamReviewState,boot；守護: ocean.html::runSelfCheck
+  if(d.a==='ocean'){flushSave();const w=window.open('./ocean.html','_blank');if(!w)location.href='./ocean.html';return}
   if(d.a==='book'){S.view='book';BK.page=1;BK.editPt='';await loadBookAssets();render();scrollTo(0,0);return}
   if(d.a==='bkpt'){flushSave();BK.editPt=BK.editPt===d.k?'':d.k;render();scrollTo(0,y);return}
   if(d.a==='bkqall'){const on=d.v==='1';document.querySelectorAll('.bk-qlist').forEach(x=>{x.open=on});return}
