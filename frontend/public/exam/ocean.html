@@ -28,6 +28,7 @@ button.on{background:var(--accent-soft);border-color:var(--accent);color:var(--a
 .fm-bar.collapsed{display:inline-flex;cursor:pointer}
 .fm-bar.collapsed:hover{border-color:var(--accent)}
 .fm-bar.collapsed>span{margin-right:0}
+[hidden]{display:none!important}
 .spec-bar .q-cnt{display:inline-block;margin-left:4px;padding:0 5px;border-radius:8px;background:var(--accent-soft);color:var(--accent);font-weight:700;font-size:11px}
 .spec-bar button:disabled .q-cnt{background:var(--panel);color:var(--muted)}
 .spec-bar small{color:var(--muted);margin-left:auto}
@@ -114,6 +115,7 @@ pre.log{margin:8px 0 0;padding:8px;border-radius:6px;background:var(--panel);bor
     <input id="gift-input" type="text" placeholder="輸入序號（例：OCEAN-GIFT01-T10-S0-XXXX 或含 -C1）" style="flex:1 1 200px;font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:3px 8px" hidden>
     <button id="btn-gift-redeem" hidden>兌換</button>
     <button id="btn-gift-close" hidden>收起</button>
+    <small id="gift-msg" style="width:100%;color:var(--muted)" hidden></small>
   </div>
   <details class="panel" id="dev-panel" hidden>
     <summary>模擬預覽與開發驗證工具（唯讀，不寫入資料庫）</summary>
@@ -144,6 +146,7 @@ pre.log{margin:8px 0 0;padding:8px;border-radius:6px;background:var(--panel);bor
     <div class="row" id="spec-ctrls">
       <button data-spec="manta_storm">預覽：鬼蝠魟風暴（不扣額度）</button>
       <button data-spec="whale_pod">預覽：藍鯨群伴游（不扣額度）</button>
+      <button data-spec="humpback_breach">預覽：大翅鯨躍身擊浪（不扣額度）</button>
       <button data-spec="grand_migration">預覽：千魚大迴游（不扣額度）</button>
       <button id="btn-reset-sim-quota">重設模擬券與奇景額度</button>
     </div>
@@ -176,7 +179,14 @@ const MAX_SEAGRASS = 36;
 const MAX_CORALS = 14;
 const MAX_STARFISH = 6;
 const MAX_ANEMONES = 10;
-const MAX_EXHIBIT = 7;
+const EXHIBIT_BASE_LIMIT = 7;
+const EXHIBIT_TIERS = [
+  { papers: 5,  limit: 9 },
+  { papers: 10, limit: 11 },
+  { papers: 17, limit: 13 },
+  { papers: 25, limit: 15 }
+];
+const MAX_OVERFLOW_GUESTS = 3;
 const STARFISH_STEPS = [5, 18, 40, 80, 150, 250];
 const SCHOOL_MAX_ACC = 30;
 const DEPTH_SPAN = 20;
@@ -419,6 +429,7 @@ const CREATURE_PALETTES = {
   barracuda: { b:'#587f96', s:'#bdd8e3', w:'#e6f4f8', d:'#1d3142' },
   bonito: { n:'#223a5c', b:'#3c638c', s:'#b8d2df', w:'#eef6fa', d:'#141e2e' },
   clownfish: { o:'#ee6e2f', r:'#b8431b', w:'#f5f8fa', d:'#161e26' },
+  dumbo: { o:'#ee7b2f', h:'#f7b955', r:'#b84b1c', c:'#cdebf5', d:'#161e26' },
   butterfly: { y:'#f2c641', h:'#ffe57d', g:'#cf9322', d:'#242a38' },
   tang: { b:'#2e6ee0', n:'#172b5c', l:'#5797ff', y:'#f5d842', d:'#0e1624' },
   angelfish: { w:'#efe8cf', n:'#202e4a', d:'#101724' },
@@ -435,7 +446,8 @@ const CREATURE_PALETTES = {
   nudiY: { y:'#f5d649', h:'#fff3a3', d:'#222933', g:'#cfa028' },
   nudiB: { y:'#eef5fa', h:'#3e7ce0', d:'#f07b2e', g:'#b5c9de' },
   mantaSpec: { d:'#1c2b3a', m:'#334b63', s:'#52728f', c:'#8cebf2', w:'#dffcff' },
-  clam: { s:'#d8ceb8', h:'#f0ead8', b:'#9e927a', d:'#4a4236', m:'#2d7fb8', c:'#5ce1e6', v:'#6d52a8', p:'#fff8e8', g:'#f5e1a4' }
+  clam: { s:'#d8ceb8', h:'#f0ead8', b:'#9e927a', d:'#4a4236', m:'#2d7fb8', c:'#5ce1e6', v:'#6d52a8', p:'#fff8e8', g:'#f5e1a4' },
+  humpback: { d:'#1a232b', m:'#2f3f4e', s:'#4f6578', b:'#788fa1', l:'#b2c5d2', w:'#eef6fa' }
 };
 
 const DIVER_FRAMES = [
@@ -460,6 +472,99 @@ const DIVER_FRAMES = [
     '.rr.dddd....dl..',
     '...oodd.........',
     '..rr............'
+  ]
+];
+
+const DIVER_UP_FRAMES = [
+  [
+    '...ddd...',
+    '..dhhmd..',
+    '..dmmkd..',
+    '..ddkdd..',
+    '.dydssyd.',
+    '.dyddddd.',
+    '..gdddd..',
+    '..ddddd..',
+    '..dd.dd..',
+    '..dd.dd..',
+    '.oo...dd.',
+    '.rr...oo.',
+    '......rr.',
+    '.........'
+  ],
+  [
+    '...ddd...',
+    '..dhhmd..',
+    '..dmmkd..',
+    '..ddkdd..',
+    '.dydssyd.',
+    '.dyddddd.',
+    '..gdddd..',
+    '..ddddd..',
+    '..dd.dd..',
+    '..dd.dd..',
+    '.dd...oo.',
+    '.oo...rr.',
+    '.rr......',
+    '.........'
+  ]
+];
+
+const DIVER_SURFACE_FRAMES = [
+  [
+    '.....dd.......',
+    '.....d.ddd....',
+    '.....ddhhmd...',
+    '.....ddmmkd...',
+    '....ddddkd....',
+    '..yyddssddds..',
+    '.ggddddddddl..',
+    '..dddddddddd..'
+  ],
+  [
+    '.....dd.......',
+    '.....d.ddd....',
+    '.....ddhhmd...',
+    '.....ddmmkd...',
+    '....ddddkd....',
+    '.yyyddssddds..',
+    '..ggdddddddl..',
+    '..dddddddddd..'
+  ]
+];
+
+const DIVER_DIVE_FRAMES = [
+  [
+    '.........',
+    '......rr.',
+    '.rr...oo.',
+    '.oo...dd.',
+    '..dd.dd..',
+    '..dd.dd..',
+    '..ddddd..',
+    '..gdddd..',
+    '.dyddddd.',
+    '.dydssyd.',
+    '..ddkdd..',
+    '..dmmkd..',
+    '..dhhmd..',
+    '...ddd...'
+  ],
+  [
+    '.........',
+    '.rr......',
+    '.oo...rr.',
+    '.dd...oo.',
+    '..dd.dd..',
+    '..dd.dd..',
+    '..ddddd..',
+    '..gdddd..',
+    '.dyddddd.',
+    '.dydssyd.',
+    '..ddkdd..',
+    '..dmmkd..',
+    '..dhhmd..',
+    '...ddd...'
   ]
 ];
 
@@ -585,6 +690,20 @@ const SPECIES_SPRITES = {
     near: [
       ['...rwoo...','o..owowoo.','ooowowowdo','ooowowowoo','o..owowoo.','...rwoo...'],
       ['...rwoo...','.o.owowoo.','ooowowowdo','ooowowowoo','.o.owowoo.','...rwoo...']
+    ]
+  },
+  dumbo: {
+    mid: [
+      ['.c....c.','.chhhhc.','.hooooh.','.oooodo.','.oooooo.','roooooor','or.rr.ro'],
+      ['........','..hhhh..','choooohc','.oooodo.','.oooooo.','roooooor','or.rr.ro'],
+      ['........','..hhhh..','.hooooh.','coooodoc','.oooooo.','roooooor','or.rr.ro'],
+      ['........','..hhhh..','choooohc','.oooodo.','.oooooo.','roooooor','or.rr.ro']
+    ],
+    near: [
+      ['.cc....cc.','.c.hhhh.c.','..hooooh..','..oooooo..','..oooodo..','.oooooooo.','roooooooor','or.roor.ro','...r..r...'],
+      ['..........','...hhhh...','c.hooooh.c','ccoooooocc','..oooodo..','.oooooooo.','roooooooor','or.roor.ro','...r..r...'],
+      ['..........','...hhhh...','..hooooh..','c.oooooo.c','ccoooodocc','.oooooooo.','roooooooor','or.roor.ro','...r..r...'],
+      ['..........','...hhhh...','c.hooooh.c','ccoooooocc','..oooodo..','.oooooooo.','roooooooor','or.roor.ro','...r..r...']
     ]
   },
   butterfly: {
@@ -718,8 +837,8 @@ const SPECIES_SPRITES = {
         'x...................................',
         'xx..............xx..................',
         '.xx............xxxx.................',
-        '.xxx....xx....xxxxxxxxxxxxxxx.......',
-        '..xxx..xxxx..xxxxxxxxxxxxxxxxxxxx...',
+        '.xxx..........xxxxxxxxxxxxxxx.......',
+        '..xxx........xxxxxxxxxxxxxxxxxxxx...',
         '...xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..',
         '...xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.',
         '..xxx...xxxxxxxxxxxxxxxxxxxxxxxxxxxx',
@@ -736,9 +855,9 @@ const SPECIES_SPRITES = {
         '.nbn.....................nbpbn........................',
         '.nbbn...................nbpbbbn.......................',
         '..nbbn.................nbpbbpbnn......................',
-        '..nbbbn.....nnn.......nbpbbpbbpnnnnnnnnnnnnnnn........',
-        '...nbbbn...nbpbn....nnnbpbbpbbpbbpbbpbbpbbpbbpnnnn....',
-        '....nbbbnnnbbpbbnnnnbbpbbpbbpbbpbbpbbpbbpbbpbbpbbpnn..',
+        '..nbbbn...............nbpbbpbbpnnnnnnnnnnnnnnn........',
+        '...nbbbn............nnnbpbbpbbpbbpbbpbbpbbpbbpnnnn....',
+        '....nbbbnnnnnnnnnnnnbbpbbpbbpbbpbbpbbpbbpbbpbbpbbpnn..',
         '.....nbbbbbbbbpbbpbbpbbpbbpbbpbbpbbpbbpbbpbbpbbpbbpbn.',
         '.....nbbbbpbbpbbpbbpbbpbbpbbpbbpbbpbbpbbpbbpbbpbbdbbbn',
         '....nbbbbbbbbpbbpbbpbbpbbpbbpbbpbbpbbpbbpbbpbbpbbbbbbn',
@@ -853,12 +972,14 @@ const SPECIES_CATALOG = [
   { id:'bonito',     name:'東方齒鰆', cat:'pelagic', startLayer:'far',  midAt:17,  nearAt:63,  baseChance:0.018, maxChance:0.16, scaleSpan:96,  maxOnScreen:{ far:3, mid:4, near:2 }, speed:[26,38], yRange:{ far:[32,82],   mid:[38,94],   near:[66,118] }, pack:[2,3], animRate:6.5 },
   { id:'angelfish',  name:'神仙魚',   cat:'reef',    startLayer:'far',  midAt:23,  nearAt:72,  baseChance:0.016, maxChance:0.15, scaleSpan:102, maxOnScreen:{ far:2, mid:3, near:1 }, speed:[9,14],  yRange:{ far:[46,98],   mid:[66,116],  near:[98,136] }, pack:[1,1], animRate:3.4 },
   { id:'cuttlefish', name:'花枝',     cat:'reef',    startLayer:'far',  midAt:29,  behaviorAt:45, behaviorName:'噴墨脫離', nearAt:81,  baseChance:0.015, wildFarChance:0.030, maxChance:0.14, scaleSpan:108, maxOnScreen:{ far:1, mid:2, near:1 }, speed:[7,12],  yRange:{ far:[58,104],  mid:[88,128],  near:[116,148] }, pack:[1,1], animRate:3.2 },
+  { id:'dumbo',      name:'小飛象章魚', cat:'reef',    startLayer:'mid',  midAt:32,  nearAt:78,  baseChance:0.015, maxChance:0.14, scaleSpan:114, maxOnScreen:{ far:0, mid:2, near:1 }, speed:[5,8],   yRange:{ mid:[102,132], near:[118,150] }, pack:[1,1], animRate:2.4 },
   { id:'jellyfish',  name:'微光水母', cat:'pelagic', startLayer:'far',  midAt:36,  nearAt:96,  baseChance:0.015, maxChance:0.14, scaleSpan:120, maxOnScreen:{ far:2, mid:3, near:2 }, speed:[3,6],   yRange:{ far:[34,92],   mid:[42,108],  near:[54,122] }, pack:[1,1], animRate:2.0 },
   { id:'puffer',     name:'圓胖河豚', cat:'reef',    startLayer:'far',  midAt:51,  behaviorAt:66, behaviorName:'鼓脹刺球', nearAt:114, baseChance:0.015, wildFarChance:0.030, maxChance:0.13, scaleSpan:132, maxOnScreen:{ far:1, mid:2, near:1 }, speed:[8,12],  yRange:{ far:[62,102],  mid:[84,124],  near:[108,144] }, pack:[1,1], animRate:3.6 },
   { id:'turtle',     name:'海龜',     cat:'giant',   startLayer:'far',  midAt:75,  nearAt:null,baseChance:0.020, wildFarChance:0.080, maxChance:0.08, scaleSpan:150, maxOnScreen:{ far:1, mid:2, near:0 }, speed:[9,13],  yRange:{ far:[32,84],   mid:[40,98] }, pack:[1,1], animRate:2.4 },
   { id:'manta',      name:'鬼蝠魟',   cat:'giant',   startLayer:'far',  midAt:108, nearAt:null,baseChance:0.012, wildFarChance:0.060, maxChance:0.07, scaleSpan:174, maxOnScreen:{ far:1, mid:1, near:0 }, speed:[10,15], yRange:{ far:[26,74],   mid:[34,88] }, pack:[1,1], animRate:4.6 },
   { id:'whaleshark', name:'豆腐鯊',   cat:'giant',   startLayer:'far',  midAt:138, nearAt:null,baseChance:0.010, wildFarChance:0.050, maxChance:0.06, scaleSpan:204, maxOnScreen:{ far:1, mid:1, near:0 }, speed:[8,11],  yRange:{ far:[28,76],   mid:[36,86] }, pack:[1,1], animRate:1.8 },
   { id:'bluewhale',  name:'藍鯨',     cat:'giant',   startLayer:'far',  midAt:186, nearAt:null,baseChance:0.010, wildFarChance:0.040, maxChance:0.05, scaleSpan:246, maxOnScreen:{ far:1, mid:1, near:0 }, speed:[6,9],   yRange:{ far:[24,66],   mid:[28,74] }, pack:[1,1], animRate:1.5 },
+  { id:'humpback',   name:'大翅鯨',   cat:'giant',   startLayer:'far',  midAt:186, nearAt:null,baseChance:0.010, wildFarChance:0.040, maxChance:0.05, scaleSpan:246, maxOnScreen:{ far:1, mid:1, near:0 }, speed:[6,9],   yRange:{ far:[24,66],   mid:[28,74] }, pack:[1,1], animRate:3.34 },
   { id:'golden',     name:'黃金小魚', cat:'rare',    startLayer:'far',  midAt:126, nearAt:228, baseChance:0.010, maxChance:0.10, scaleSpan:255, maxOnScreen:{ far:1, mid:2, near:1 }, speed:[14,20], yRange:{ far:[38,94],   mid:[52,114],  near:[88,136] }, pack:[1,1], animRate:5.0 },
   { id:'crab',       name:'沙灘螃蟹', cat:'benthic', startLayer:'mid',  midAt:35,  nearAt:null,baseChance:0.018, maxChance:0.15, scaleSpan:78,  maxOnScreen:{ far:0, mid:3, near:0 }, speed:[6,10],  yRange:{ mid:[134,154] }, pack:[1,1], animRate:4.5 },
   { id:'nudibranch', name:'彩繪海兔', cat:'benthic', startLayer:'near', midAt:60,  nearAt:60,  baseChance:0.015, maxChance:0.13, scaleSpan:90,  maxOnScreen:{ far:0, mid:0, near:3 }, speed:[2,4],   yRange:{ near:[154,168] }, pack:[1,1], animRate:1.8 }
@@ -911,18 +1032,28 @@ function deriveUnlockedSpecies(prog){
   return out;
 }
 
-function normalizeExhibit(exhibit, unlockedSpecies){
+function exhibitLimitOf(completedPapers){
+  const n = Math.max(0, Math.floor(Number(completedPapers) || 0));
+  let limit = EXHIBIT_BASE_LIMIT;
+  for(const tier of EXHIBIT_TIERS){
+    if(n >= tier.papers) limit = tier.limit;
+  }
+  return limit;
+}
+
+function normalizeExhibit(exhibit, unlockedSpecies, limit){
+  const maxN = Math.max(EXHIBIT_BASE_LIMIT, Math.floor(Number(limit) || EXHIBIT_BASE_LIMIT));
   const eligible = [];
   for(const sp of SPECIES_CATALOG){
     const rec = unlockedSpecies && unlockedSpecies[sp.id];
     if(isPermUnlockedRec(sp, rec, 0)) eligible.push(sp.id);
   }
-  if(!Array.isArray(exhibit)) return eligible.slice(0, MAX_EXHIBIT);
+  if(!Array.isArray(exhibit)) return eligible.slice(0, maxN);
   const eligSet = new Set(eligible);
   const out = [];
   for(const id of exhibit){
     if(eligSet.has(id) && !out.includes(id)) out.push(id);
-    if(out.length >= MAX_EXHIBIT) break;
+    if(out.length >= maxN) break;
   }
   return out;
 }
@@ -961,7 +1092,7 @@ function speciesStatus(sp, m){
   return { progress: prog, chance, activeLayers, closestLayer, permUnlocked, nearUnlocked, nextLayer, remainForNext, behaviorUnlocked, behaviorRemain, exhibited };
 }
 
-function wildSpawnSpecs(sp, st, exhibited){
+function wildSpawnSpecs(sp, st, exhibited, allowOverflowGuest){
   const specs = [];
   if(st.permUnlocked){
     if(exhibited){
@@ -974,6 +1105,18 @@ function wildSpawnSpecs(sp, st, exhibited){
           else if(!sp.behaviorAt && sp.cat !== 'giant') specs.push({ layer: 'near', chance: Number((sp.baseChance * 0.6).toFixed(4)) });
         }
         if(sp.maxOnScreen.far > 0) specs.push({ layer: 'far', chance: sp.wildFarChance || Number((sp.baseChance * 1.5).toFixed(4)) });
+      }
+    }else if(allowOverflowGuest){
+      const guestMul = 0.5;
+      if(sp.startLayer === 'near'){
+        specs.push({ layer: 'near', chance: Number((sp.maxChance * guestMul).toFixed(4)) });
+      }else{
+        if(sp.maxOnScreen.mid > 0) specs.push({ layer: 'mid', chance: Number((sp.maxChance * guestMul).toFixed(4)) });
+        if(sp.maxOnScreen.near > 0){
+          if(st.nearUnlocked) specs.push({ layer: 'near', chance: Number((sp.maxChance * 0.72 * guestMul).toFixed(4)) });
+          else if(!sp.behaviorAt && sp.cat !== 'giant') specs.push({ layer: 'near', chance: Number((sp.baseChance * 0.6).toFixed(4)) });
+        }
+        if(sp.maxOnScreen.far > 0) specs.push({ layer: 'far', chance: sp.wildFarChance || sp.baseChance });
       }
     }else if(sp.maxOnScreen.far > 0){
       specs.push({ layer: 'far', chance: sp.wildFarChance || sp.baseChance });
@@ -1132,13 +1275,519 @@ const SPECTACLE_SPRITES = {
   ]
 };
 
+const HUMPBACK_BREACH_CFG = {
+  scale: 2.85,
+  emergePct: 55,
+  speed: 0.60,
+  apexSlowMo: 30,
+  resumeNormalAt: 2.33,
+  frames: 16,
+  introHold: 2.0,
+  splashEndT: 6.45,
+  settleHold: 2.0,
+  animDur: 8.45
+};
+const HUMPBACK_BREACH_STEPS = HUMPBACK_BREACH_CFG.frames;
+
+function humpbackSpeedAt(t){
+  const cutT = HUMPBACK_BREACH_CFG.resumeNormalAt;
+  if(t >= cutT) return 1.0;
+  let apexFactor = 1.0;
+  const slowStart = Math.min(1.25, cutT - 0.35);
+  if(HUMPBACK_BREACH_CFG.apexSlowMo > 0 && t > slowStart && t < cutT){
+    const u = (t - slowStart) / Math.max(0.05, cutT - slowStart);
+    apexFactor = 1 - (HUMPBACK_BREACH_CFG.apexSlowMo / 100) * Math.sin(Math.pow(u, 1.25) * Math.PI);
+  }
+  let spd = Math.max(0.08, HUMPBACK_BREACH_CFG.speed * apexFactor);
+  if(t > cutT - 0.16){
+    const s = Math.max(0, Math.min(1, (t - (cutT - 0.16)) / 0.16));
+    spd = spd + (1.0 - spd) * (s * s * (3 - 2 * s));
+  }
+  return spd;
+}
+
+function humpbackOmenAlpha(t){
+  const fadeIn = Math.min(1, Math.max(0, t) / 0.6);
+  const fadeOut = 1 - Math.max(0, Math.min(1, (t - 2.0) / 1.4));
+  return 0.55 * fadeIn * fadeOut;
+}
+
+function drawBreachWaterlineFoam(ctx, mat, ox, oy, flipX, seaY, foamHi, foamMid){
+  const h = mat.length;
+  const w = mat[0].length;
+  const rAtWater = Math.round(seaY - oy);
+  if(rAtWater < 0 || rAtWater >= h) return;
+  let minX = 1e9, maxX = -1e9;
+  for(let dr = -2; dr <= 1; dr++){
+    const r = rAtWater + dr;
+    if(r < 0 || r >= h) continue;
+    const row = mat[r];
+    for(let c = 0; c < w; c++){
+      if(row[c] === '.') continue;
+      const px = Math.round(flipX ? (ox + (w - 1 - c)) : (ox + c));
+      if(px < minX) minX = px;
+      if(px > maxX) maxX = px;
+    }
+  }
+  if(maxX < minX) return;
+  const hy = Math.round(seaY);
+  const left = Math.max(0, minX - 4);
+  const right = Math.min(LOGICAL_W, maxX + 5);
+  for(let x = left; x < right; x++){
+    ctx.fillStyle = foamMid;
+    ctx.fillRect(x, hy, 1, 1);
+    if(x > left + 1 && x < right - 2){
+      ctx.fillStyle = foamHi;
+      ctx.fillRect(x, hy - 1, 1, 1);
+      if((x * 7) % 5 === 0) ctx.fillRect(x, hy - 2, 1, 1);
+    }
+  }
+}
+
+function buildHumpbackSprites(){
+  const BAYER4 = [[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]];
+  const bayer01 = (x, y) => (BAYER4[((y % 4) + 4) % 4][((x % 4) + 4) % 4] + 0.5) / 16;
+  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smoothstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
+
+  const createGrid = (w, h) => ({
+    w, h,
+    ch: new Array(w * h).fill('.'),
+    z: new Float32Array(w * h).fill(-1e9),
+    part: new Uint8Array(w * h)
+  });
+  const plotPixel = (g, x, y, z, ch, partId) => {
+    const ix = Math.round(x), iy = Math.round(y);
+    if(ix < 1 || ix >= g.w - 1 || iy < 1 || iy >= g.h - 1) return;
+    const idx = iy * g.w + ix;
+    if(z >= g.z[idx]){ g.z[idx] = z; g.ch[idx] = ch; g.part[idx] = partId; }
+  };
+  const finalizeGrid = g => {
+    const { w, h, ch, part, z } = g;
+    const out = ch.slice();
+    for(let y = 1; y < h - 1; y++){
+      for(let x = 1; x < w - 1; x++){
+        const idx = y * w + x;
+        if(part[idx] !== 3) continue;
+        if((part[idx - w] === 1 && z[idx] > z[idx - w] + 0.3) ||
+           (part[idx + w] === 1 && z[idx] > z[idx + w] + 0.3) ||
+           (part[idx - 1] === 1 && z[idx] > z[idx - 1] + 0.3) ||
+           (part[idx + 1] === 1 && z[idx] > z[idx + 1] + 0.3)){
+          out[idx] = ch[idx] === 'w' ? 'l' : 'd';
+        }
+      }
+    }
+    const finalArr = out.slice();
+    for(let y = 0; y < h; y++){
+      for(let x = 0; x < w; x++){
+        const idx = y * w + x;
+        if(out[idx] !== '.') continue;
+        if((x > 0 && out[idx - 1] !== '.') || (x < w - 1 && out[idx + 1] !== '.') ||
+           (y > 0 && out[idx - w] !== '.') || (y < h - 1 && out[idx + w] !== '.')){
+          finalArr[idx] = 'd';
+        }
+      }
+    }
+    const rows = [];
+    for(let y = 0; y < h; y++) rows.push(finalArr.slice(y * w, (y + 1) * w).join(''));
+    return rows;
+  };
+  const evalCubic = (p0, p1, p2, p3, t) => {
+    const mt = 1 - t, mt2 = mt * mt, t2 = t * t;
+    const x = mt2 * mt * p0[0] + 3 * mt2 * t * p1[0] + 3 * mt * t2 * p2[0] + t2 * t * p3[0];
+    const y = mt2 * mt * p0[1] + 3 * mt2 * t * p1[1] + 3 * mt * t2 * p2[1] + t2 * t * p3[1];
+    const dx = 3 * mt2 * (p1[0] - p0[0]) + 6 * mt * t * (p2[0] - p1[0]) + 3 * t2 * (p3[0] - p2[0]);
+    const dy = 3 * mt2 * (p1[1] - p0[1]) + 6 * mt * t * (p2[1] - p1[1]) + 3 * t2 * (p3[1] - p2[1]);
+    const len = Math.hypot(dx, dy) || 1;
+    return { x, y, tx: dx / len, ty: dy / len };
+  };
+  const bodyProfile = (u, sc) => {
+    let rTop = 1.2;
+    if(u < 0.27) rTop = 0.7 + 4.3 * Math.pow(u / 0.27, 0.72);
+    else if(u < 0.56){ const k = (u - 0.27) / 0.29; rTop = 5.0 + 0.55 * Math.sin(k * Math.PI) - 0.55 * k; }
+    else if(u < 0.895) rTop = lerp(4.45, 1.25, Math.pow((u - 0.56) / 0.335, 0.92));
+
+    let tubercle = 0;
+    const knobUs = [0.045, 0.088, 0.132, 0.176, 0.215];
+    for(let i = 0; i < knobUs.length; i++){
+      const d = (u - knobUs[i]) / 0.014;
+      tubercle += 0.68 * Math.exp(-d * d);
+    }
+    let dorsalFin = 0;
+    if(u >= 0.615 && u <= 0.72){
+      const kf = (u - 0.615) / 0.105;
+      dorsalFin = Math.sin(clamp(kf, 0, 1) * Math.PI) * 0.605 + Math.exp(-Math.pow((kf - 0.66) / 0.16, 2)) * 2.15;
+    }
+    const pedKeel = (u > 0.76 && u < 0.86) ? 0.45 * Math.pow(Math.sin(((u - 0.76) / 0.10) * Math.PI * 3), 2) : 0;
+
+    let rBot = 1.2;
+    if(u < 0.27) rBot = 0.85 + 5.75 * Math.pow(u / 0.27, 0.64);
+    else if(u < 0.54) rBot = 6.6 - 1.15 * Math.pow((u - 0.27) / 0.27, 1.3);
+    else if(u < 0.895) rBot = lerp(5.45, 1.25, Math.pow((u - 0.54) / 0.355, 0.86));
+
+    let rWidth = 1.15;
+    if(u < 0.25) rWidth = 0.9 + 5.1 * Math.pow(u / 0.25, 0.68);
+    else if(u < 0.58) rWidth = 6.0 - 1.45 * Math.pow((u - 0.25) / 0.33, 1.2);
+    else rWidth = lerp(4.55, 1.15, Math.pow(clamp((u - 0.58) / 0.315, 0, 1), 0.9));
+
+    return { rTop: (rTop + tubercle + pedKeel) * sc, dorsalFin: dorsalFin * sc, rBot: rBot * sc, rWidth: rWidth * sc, tubercle };
+  };
+  const rasterizeFlipper = (grid, root, basis, cfg, side, sc, partId) => {
+    const { et, D, L } = basis;
+    const len = cfg.len * sc;
+    const ax = cfg.sweepBack * et[0] + cfg.lift * D[0] + (side * cfg.spread) * L[0];
+    const ay = cfg.sweepBack * et[1] + cfg.lift * D[1] + (side * cfg.spread) * L[1];
+    const az = cfg.sweepBack * et[2] + cfg.lift * D[2] + (side * cfg.spread) * L[2];
+    const alen = Math.hypot(ax, ay, az) || 1;
+    const U = [ax / alen, ay / alen, az / alen];
+
+    const cx0 = -et[0] * 0.82 + D[0] * 0.32 + L[0] * (side * 0.12);
+    const cy0 = -et[1] * 0.82 + D[1] * 0.32 + L[1] * (side * 0.12);
+    const cz0 = -et[2] * 0.82 + D[2] * 0.32 + L[2] * (side * 0.12);
+    const dotCU = cx0 * U[0] + cy0 * U[1] + cz0 * U[2];
+    const vx = cx0 - dotCU * U[0], vy = cy0 - dotCU * U[1], vz = cz0 - dotCU * U[2];
+    const vlen = Math.hypot(vx, vy, vz) || 1;
+    const C = [vx / vlen, vy / vlen, vz / vlen];
+
+    const nx = U[1] * C[2] - U[2] * C[1];
+    const ny = U[2] * C[0] - U[0] * C[2];
+    const nz = U[0] * C[1] - U[1] * C[0];
+    const underSign = (-(nx * D[0] + ny * D[1] + nz * D[2])) >= 0 ? 1 : -1;
+    const showUnderside = cfg.forceUnderside !== undefined ? cfg.forceUnderside : (nz * underSign > -0.18);
+
+    const bendAmp = (cfg.bend || 0.22) * len;
+    const stepsT = 110;
+    const knobTs = [0.21, 0.44, 0.66, 0.84];
+    for(let i = 0; i <= stepsT; i++){
+      const t = i / stepsT;
+      const bow = Math.sin(t * Math.PI) * bendAmp - Math.sin(t * Math.PI * 2) * (bendAmp * 0.14);
+      const px0 = root[0] + U[0] * (t * len) + C[0] * bow;
+      const py0 = root[1] + U[1] * (t * len) + C[1] * bow;
+      const pz0 = root[2] + U[2] * (t * len) + C[2] * bow;
+      const baseHalf = (1.65 * Math.sin(Math.pow(t, 0.62) * Math.PI) + 1.05 * Math.pow(1 - t, 0.72) + 0.35) * sc;
+      let knob = 0;
+      for(let k = 0; k < knobTs.length; k++){
+        const dk = (t - knobTs[k]) / 0.052;
+        knob += 1.05 * Math.exp(-dk * dk) * sc;
+      }
+      const leadExtent = baseHalf * 0.92 + knob;
+      const trailExtent = baseHalf * 0.96;
+      const stepsW = Math.max(8, Math.ceil((leadExtent + trailExtent) * 3.2));
+      for(let j = 0; j <= stepsW; j++){
+        const f = j / stepsW;
+        const off = lerp(-trailExtent, leadExtent, f);
+        const fx = px0 + C[0] * off;
+        const fy = py0 + C[1] * off;
+        const fz = pz0 + C[2] * off + (partId === 3 ? 0.8 : -0.4);
+        const dith = bayer01(Math.round(fx), Math.round(fy));
+        let col = 'w';
+        if(showUnderside){
+          if(f < 0.22) col = dith < 0.55 ? 'l' : 'w';
+          else if(t < 0.18 && f < 0.55) col = dith < 0.45 ? 'b' : 'l';
+          else if(f > 0.84 && knob > 0.45 * sc) col = dith < 0.28 ? 'b' : 'w';
+        }else{
+          const whiteBias = (1 - f) * 0.68 + t * 0.42 + (knob > 0.4 * sc && f > 0.72 ? 0.55 : 0);
+          if(f > 0.78 && knob > 0.32 * sc) col = dith < 0.25 ? 'b' : 'w';
+          else if(whiteBias > 0.72 + dith * 0.24) col = 'w';
+          else if(whiteBias > 0.54 + dith * 0.22) col = 'l';
+          else if(whiteBias > 0.36 + dith * 0.20) col = 'b';
+          else col = (f > 0.55 && dith > 0.55) ? 's' : 'm';
+        }
+        plotPixel(grid, fx, fy, fz, col, partId);
+      }
+    }
+  };
+  const rasterizeFlukes = (grid, tailPos, basis, spanPx, tailBankRad, sc, tailPitchRad) => {
+    const { et, D, L } = basis;
+    const cp = Math.cos(tailPitchRad || 0), sp = Math.sin(tailPitchRad || 0);
+    const EAxis = [et[0] * cp + D[0] * sp, et[1] * cp + D[1] * sp, et[2] * cp + D[2] * sp];
+    const DAxis = [-et[0] * sp + D[0] * cp, -et[1] * sp + D[1] * cp, -et[2] * sp + D[2] * cp];
+    const cb = Math.cos(tailBankRad), sb = Math.sin(tailBankRad);
+    const WAxis = [L[0] * cb + DAxis[0] * sb, L[1] * cb + DAxis[1] * sb, L[2] * cb + DAxis[2] * sb];
+    const NAxis = [-L[0] * sb + DAxis[0] * cb, -L[1] * sb + DAxis[1] * cb, -L[2] * sb + DAxis[2] * cb];
+    const viewUnder = NAxis[2] < 0.12;
+    const halfSpan = spanPx * 0.5 * sc;
+    for(const side of [-1, 1]){
+      const stepsS = 54;
+      for(let i = 0; i <= stepsS; i++){
+        const s = i / stepsS;
+        const leadBack = (1.6 * s + 5.8 * Math.pow(s, 1.55)) * sc;
+        const notchDepth = 2.6 * Math.exp(-Math.pow(s / 0.14, 2)) * sc;
+        const bellyCurve = 5.4 * Math.sin(Math.pow(s, 0.72) * Math.PI) * sc;
+        const scallop = 0.65 * Math.pow(Math.sin(s * Math.PI * 5), 2) * sc;
+        const trailBack = (2.2 + 5.2 * Math.pow(s, 1.35) + bellyCurve - notchDepth + scallop) * sc;
+        if(trailBack < leadBack - 0.2) continue;
+        const lat = side * s * halfSpan;
+        const stepsB = Math.max(5, Math.ceil((trailBack - leadBack) * 2.6));
+        for(let j = 0; j <= stepsB; j++){
+          const fb = j / stepsB;
+          const back = lerp(leadBack, trailBack, fb);
+          const fx = tailPos[0] + EAxis[0] * back + WAxis[0] * lat;
+          const fy = tailPos[1] + EAxis[1] * back + WAxis[1] * lat;
+          const fz = tailPos[2] + EAxis[2] * back + WAxis[2] * lat + (side > 0 ? 0.15 : -0.15);
+          const dith = bayer01(Math.round(fx), Math.round(fy));
+          let col = 'm';
+          if(viewUnder){
+            const whiteZone = (fb > 0.32 && s > 0.18 && s < 0.88) || fb > 0.72;
+            if(whiteZone && dith < 0.68) col = 'w';
+            else if(fb > 0.24 && dith < 0.75) col = 'l';
+            else if(dith < 0.55) col = 'b';
+          }else{
+            if(fb > 0.80 && s > 0.16 && dith < 0.55) col = 'l';
+            else if(fb > 0.72 && dith < 0.4) col = 'b';
+            else if(fb < 0.35 && dith > 0.5) col = 's';
+          }
+          plotPixel(grid, fx, fy, fz, col, 4);
+        }
+      }
+    }
+  };
+  const rasterizeWhalePose = spec => {
+    const { w, h, spine, dorsalSign, rollDeg, scale, flipNear, flipFar, tailSpan, tailBankDeg, tailPitchDeg } = spec;
+    const grid = createGrid(w, h);
+    const roll = (rollDeg * Math.PI) / 180;
+    const cR = Math.cos(roll), sR = Math.sin(roll);
+    const lx = -0.45, ly = -0.72, lz = 0.53;
+    const getBasis = sample => {
+      const et = [sample.tx, sample.ty, 0];
+      const eu = dorsalSign > 0 ? [sample.ty, -sample.tx, 0] : [-sample.ty, sample.tx, 0];
+      return { et, eu, D: [eu[0] * cR, eu[1] * cR, -sR], L: [eu[0] * sR, eu[1] * sR, cR] };
+    };
+    const stepsU = 340, stepsTheta = 104;
+    for(let i = 0; i <= stepsU; i++){
+      const u = (i / stepsU) * 0.898;
+      const sp = evalCubic(spine[0], spine[1], spine[2], spine[3], u);
+      const { D, L } = getBasis(sp);
+      const prof = bodyProfile(u, scale);
+      for(let j = 0; j < stepsTheta; j++){
+        const theta = (j / stepsTheta) * Math.PI * 2 - Math.PI;
+        const cT = Math.cos(theta), sT = Math.sin(theta);
+        const finFactor = cT > 0 ? Math.exp(-Math.pow(theta / 0.24, 2)) : 0;
+        const rVert = cT >= 0 ? (prof.rTop + prof.dorsalFin * finFactor) : prof.rBot;
+        const localD = rVert * cT, localL = prof.rWidth * sT;
+        const px = sp.x + D[0] * localD + L[0] * localL;
+        const py = sp.y + D[1] * localD + L[1] * localL;
+        const pz = D[2] * localD + L[2] * localL;
+        const nD = cT / Math.max(0.5, rVert), nL = sT / Math.max(0.5, prof.rWidth);
+        let nx = D[0] * nD + L[0] * nL, ny = D[1] * nD + L[1] * nL, nz = D[2] * nD + L[2] * nL;
+        const nLen = Math.hypot(nx, ny, nz) || 1;
+        nx /= nLen; ny /= nLen; nz /= nLen;
+        if(nz < -0.18) continue;
+
+        const dith = bayer01(Math.round(px), Math.round(py));
+        const absT = Math.abs(theta);
+        const mouthTheta = 1.56 - 0.14 * Math.sin(clamp(u / 0.23, 0, 1) * Math.PI) + (u > 0.19 ? (u - 0.19) * 3.2 : 0);
+        const isLowerJaw = u < 0.245 && absT > mouthTheta;
+        const isMouthLine = u >= 0.012 && u <= 0.238 && Math.abs(absT - mouthTheta) < 0.11;
+        const pleatBoundary = u < 0.245 ? mouthTheta + 0.08 : lerp(1.66, 2.38, smoothstep(0.245, 0.50, u));
+        const isPleatZone = u >= 0.055 && u <= 0.505 && absT > pleatBoundary;
+        const flankWave = 1.98 - 0.52 * Math.exp(-Math.pow((u - 0.495) / 0.105, 2)) + 0.16 * Math.sin(u * 68) + 0.11 * Math.cos(u * 114);
+        const isMottledBelly = u >= 0.34 && u <= 0.64 && absT > flankWave;
+        const isEye = Math.abs(u - 0.226) < 0.011 && Math.abs(absT - 1.44) < 0.13 && nz > 0.2;
+        const isTubercle = u < 0.23 && absT < 0.58 && prof.tubercle > 0.36;
+        const light = nx * lx + ny * ly + nz * lz;
+
+        let col = 'm';
+        if(isEye || isMouthLine) col = 'd';
+        else if(isPleatZone){
+          const gp = (Math.PI - absT) * 7.8;
+          if(gp - Math.floor(gp) < 0.32) col = light < -0.15 ? 'b' : 'l';
+          else col = (light < -0.32 && dith < 0.5) ? 'l' : 'w';
+        }else if(isLowerJaw) col = (dith < 0.14 && absT < mouthTheta + 0.35) ? 'l' : 'w';
+        else if(isMottledBelly){
+          const ed = absT - flankWave;
+          if(ed > 0.28) col = (light < -0.25 && dith < 0.45) ? 'l' : 'w';
+          else if(ed > 0.12) col = dith < 0.58 ? 'w' : 'l';
+          else col = dith < 0.52 ? 'b' : 'l';
+        }else if(isTubercle) col = dith < 0.55 ? 'b' : 's';
+        else{
+          if(u > 0.62 && u < 0.72 && finFactor > 0.45) col = light > 0.05 ? 's' : 'm';
+          else if(light > 0.32 + dith * 0.26) col = 's';
+          else if(light < -0.42 - dith * 0.22) col = 'd';
+          else if(u > 0.72 && absT > 2.25 && dith < 0.35) col = 'b';
+        }
+        plotPixel(grid, px, py, pz, col, 1);
+      }
+    }
+    const shSample = evalCubic(spine[0], spine[1], spine[2], spine[3], 0.305);
+    const shBasis = getBasis(shSample);
+    const shProf = bodyProfile(0.305, scale);
+    const farRoot = [
+      shSample.x - shBasis.D[0] * (shProf.rBot * 0.42) - shBasis.L[0] * (shProf.rWidth * 0.72),
+      shSample.y - shBasis.D[1] * (shProf.rBot * 0.42) - shBasis.L[1] * (shProf.rWidth * 0.72),
+      -shBasis.D[2] * (shProf.rBot * 0.42) - shBasis.L[2] * (shProf.rWidth * 0.72)
+    ];
+    const nearRoot = [
+      shSample.x - shBasis.D[0] * (shProf.rBot * 0.42) + shBasis.L[0] * (shProf.rWidth * 0.72),
+      shSample.y - shBasis.D[1] * (shProf.rBot * 0.42) + shBasis.L[1] * (shProf.rWidth * 0.72),
+      -shBasis.D[2] * (shProf.rBot * 0.42) + shBasis.L[2] * (shProf.rWidth * 0.72)
+    ];
+    rasterizeFlipper(grid, farRoot, shBasis, flipFar, -1, scale, 2);
+    rasterizeFlipper(grid, nearRoot, shBasis, flipNear, +1, scale, 3);
+    const tailSample = evalCubic(spine[0], spine[1], spine[2], spine[3], 0.888);
+    rasterizeFlukes(grid, [tailSample.x, tailSample.y, 0], getBasis(tailSample), tailSpan, (tailBankDeg * Math.PI) / 180, scale, ((tailPitchDeg || 0) * Math.PI) / 180);
+    return finalizeGrid(grid);
+  };
+  const measureBBox = mat => {
+    let minX = 1e9, maxX = -1, minY = 1e9, maxY = -1;
+    for(let r = 0; r < mat.length; r++){
+      const row = mat[r];
+      for(let c = 0; c < row.length; c++){
+        if(row[c] !== '.'){
+          if(c < minX) minX = c;
+          if(c > maxX) maxX = c;
+          if(r < minY) minY = r;
+          if(r > maxY) maxY = r;
+        }
+      }
+    }
+    return maxY < minY ? { minX:0, maxX:0, minY:0, maxY:0, w:0, h:0 } : { minX, maxX, minY, maxY, w: maxX - minX + 1, h: maxY - minY + 1 };
+  };
+
+  const POSES = {
+    swim: {
+      w: 84, h: 36, scale: 0.94, dorsalSign: 1, rollDeg: 0,
+      spine: [[6, 13.5], [27, 10.5], [53, 12.2], [75.5, 13.5]],
+      flipNear: { len: 24.5, sweepBack: 0.80, spread: 0.18, lift: -0.54, bend: 0.18, forceUnderside: false },
+      flipFar:  { len: 21.0, sweepBack: 0.60, spread: 0.22, lift: -0.72, bend: 0.16, forceUnderside: true },
+      tailSpan: 19.5, tailBankDeg: 12, tailPitchDeg: 0
+    },
+    launch: {
+      w: 84, h: 76, scale: 0.92, dorsalSign: -1, rollDeg: 0,
+      spine: [[60, 12], [47, 30], [34, 48], [21, 66]],
+      flipNear: { len: 22.5, sweepBack: 0.86, spread: 0.22, lift: -0.44, bend: 0.17, forceUnderside: false },
+      flipFar:  { len: 21.0, sweepBack: 0.72, spread: 0.28, lift: -0.62, bend: 0.16, forceUnderside: true },
+      tailSpan: 20.5, tailBankDeg: 54
+    },
+    twist: {
+      w: 84, h: 76, scale: 0.92, dorsalSign: -1, rollDeg: 46,
+      spine: [[63, 14], [46, 23], [31, 41], [19, 64]],
+      flipNear: { len: 23.5, sweepBack: 0.42, spread: 0.84, lift: -0.32, bend: 0.22, forceUnderside: true },
+      flipFar:  { len: 21.5, sweepBack: 0.62, spread: 0.72, lift: -0.18, bend: 0.18, forceUnderside: true },
+      tailSpan: 21.5, tailBankDeg: 38
+    },
+    apex: {
+      w: 84, h: 76, scale: 0.92, dorsalSign: -1, rollDeg: 105,
+      spine: [[64, 24], [51, 14], [28, 22], [17, 57]],
+      flipNear: { len: 24.0, sweepBack: 0.14, spread: 0.97, lift: -0.15, bend: 0.24, forceUnderside: true },
+      flipFar:  { len: 23.0, sweepBack: 0.26, spread: 0.95, lift: -0.12, bend: 0.22, forceUnderside: true },
+      tailSpan: 22.5, tailBankDeg: 16
+    },
+    slam: {
+      w: 84, h: 76, scale: 0.92, dorsalSign: -1, rollDeg: 132,
+      spine: [[65.0, 36.0], [49.6, 28.5], [29.9, 27.5], [17.0, 39.5]],
+      flipNear: { len: 23.8, sweepBack: 0.21, spread: 0.93, lift: -0.28, bend: 0.23, forceUnderside: true },
+      flipFar:  { len: 22.8, sweepBack: 0.35, spread: 0.88, lift: -0.23, bend: 0.21, forceUnderside: true },
+      tailSpan: 22.3, tailBankDeg: 24
+    }
+  };
+  const buildBreachSpecAt = (uNorm, scaleMul) => {
+    const p = clamp(uNorm, 0, 1);
+    const keys = ['launch', 'twist', 'apex', 'slam'];
+    const scaled = p * (keys.length - 1);
+    const idx = Math.min(keys.length - 2, Math.floor(scaled));
+    const localT = smoothstep(0, 1, scaled - idx);
+    const a = POSES[keys[idx]], b = POSES[keys[idx + 1]];
+    const w = Math.max(64, Math.round((84 * scaleMul) / 2) * 2);
+    const h = Math.max(58, Math.round((76 * scaleMul) / 2) * 2);
+    const iFlip = (fa, fb) => ({
+      len: lerp(fa.len, fb.len, localT),
+      sweepBack: lerp(fa.sweepBack, fb.sweepBack, localT),
+      spread: lerp(fa.spread, fb.spread, localT),
+      lift: lerp(fa.lift, fb.lift, localT),
+      bend: lerp(fa.bend, fb.bend, localT),
+      forceUnderside: localT < 0.35 && idx === 0 ? fa.forceUnderside : true
+    });
+    return {
+      w, h,
+      scale: lerp(a.scale, b.scale, localT) * scaleMul,
+      dorsalSign: -1,
+      rollDeg: lerp(a.rollDeg, b.rollDeg, localT),
+      spine: a.spine.map((pt, i) => [lerp(pt[0], b.spine[i][0], localT) * scaleMul, lerp(pt[1], b.spine[i][1], localT) * scaleMul]),
+      flipNear: iFlip(a.flipNear, b.flipNear),
+      flipFar: iFlip(a.flipFar, b.flipFar),
+      tailSpan: lerp(a.tailSpan, b.tailSpan, localT),
+      tailBankDeg: lerp(a.tailBankDeg, b.tailBankDeg, localT)
+    };
+  };
+
+  const swimSteps = 12;
+  const swimFrames = [];
+  for(let i = 0; i < swimSteps; i++){
+    const theta = Math.PI * 0.5 + (i / swimSteps) * Math.PI * 2;
+    const base = POSES.swim;
+    const dy2 = Math.sin(theta + 0.75) * 1.4;
+    const dy3 = Math.sin(theta) * 3.8;
+    const fWave = Math.sin(theta - 1.2);
+    const fCos = Math.cos(theta - 1.2);
+    swimFrames.push(rasterizeWhalePose({
+      ...base,
+      spine: [
+        base.spine[0],
+        base.spine[1],
+        [base.spine[2][0], base.spine[2][1] + dy2],
+        [base.spine[3][0], base.spine[3][1] + dy3]
+      ],
+      flipNear: {
+        ...base.flipNear,
+        sweepBack: base.flipNear.sweepBack + fWave * 0.16,
+        lift: base.flipNear.lift + fWave * 0.14,
+        bend: base.flipNear.bend + fCos * 0.04
+      },
+      flipFar: {
+        ...base.flipFar,
+        sweepBack: base.flipFar.sweepBack + fWave * 0.14,
+        lift: base.flipFar.lift + fWave * 0.10,
+        bend: base.flipFar.bend + fCos * 0.03
+      },
+      tailPitchDeg: Math.cos(theta) * 42
+    }));
+  }
+
+  const breachFrames = [];
+  const breachBBoxes = [];
+  for(let i = 0; i < HUMPBACK_BREACH_STEPS; i++){
+    const u = HUMPBACK_BREACH_STEPS > 1 ? (i / (HUMPBACK_BREACH_STEPS - 1)) : 1;
+    const mat = rasterizeWhalePose(buildBreachSpecAt(u, HUMPBACK_BREACH_CFG.scale));
+    breachFrames.push(mat);
+    breachBBoxes.push(measureBBox(mat));
+  }
+  return {
+    sprites: {
+      swim: swimFrames[0],
+      launch: breachFrames[0],
+      twist: breachFrames[5],
+      apex: breachFrames[10],
+      slam: breachFrames[15]
+    },
+    swimFrames,
+    breachFrames,
+    breachBBoxes
+  };
+}
+
+const HUMPBACK_ASSETS = buildHumpbackSprites();
+const HUMPBACK_SPRITES = HUMPBACK_ASSETS.sprites;
+const HUMPBACK_BREACH_FRAMES = HUMPBACK_ASSETS.breachFrames;
+const HUMPBACK_BREACH_BBOXES = HUMPBACK_ASSETS.breachBBoxes;
+const HUMPBACK_SWIM_RIGHT_FRAMES = HUMPBACK_ASSETS.swimFrames.map(mat => mat.map(row => row.split('').reverse().join('')));
+const HUMPBACK_SWIM_RIGHT = HUMPBACK_SWIM_RIGHT_FRAMES[0];
+SPECIES_SPRITES.humpback = {
+  far: HUMPBACK_SWIM_RIGHT_FRAMES.map(mat => mat.map(row => row.replace(/[^.]/g, 'x'))),
+  mid: HUMPBACK_SWIM_RIGHT_FRAMES
+};
+
 const LETTERBOX_H = 50;
-const SPECTACLE_DUR = { omen: 2.4, grand_omen: 3.0, bar_in: 2.2, enter_whale: 3.6, enter_manta: 2.4, bar_out: 1.8, active: 15.0, exit_bar_lead: 3.5, outro_fish: 3.2, exiting_max: 14.0 };
+const SPECTACLE_DUR = { omen: 2.4, grand_omen: 3.0, bar_in: 2.2, enter_whale: 3.6, enter_manta: 2.4, bar_out: 1.8, active: 15.0, exit_bar_lead: 3.5, outro_fish: 3.2, exiting_max: 14.0, breach_climb: 1.6, breach_ascent: 2.4, breach_surface: 1.7, breach_active: 12.4, breach_dive: 2.2 };
 const SPECTACLE_CFG = {
   manta_storm:     { id:'manta_storm',     name:'鬼蝠魟風暴',       omenText:'徵兆：遠方深水浮現成片翼影…',         activeText:'奇景：鬼蝠魟風暴',         useLetterbox: true },
   whale_pod:       { id:'whale_pod',       name:'藍鯨群伴游',       omenText:'徵兆：深海傳來低沉共鳴，水面湧起浪花…', activeText:'奇景：藍鯨群伴游',         useLetterbox: true },
+  humpback_breach: { id:'humpback_breach', name:'大翅鯨躍身擊浪',   omenText:'徵兆：深水閃過龐然白翼，海面正湧起巨浪…', activeText:'奇景：大翅鯨躍身擊浪',     useLetterbox: true },
   grand_migration: { id:'grand_migration', name:'千魚大迴游（全物種）', omenText:'徵兆：海流加速，各層水域湧現閃耀魚群…', activeText:'奇景：千魚大迴游（全物種）', useLetterbox: false }
 };
+
+const PEARL_SPECTACLE_POOL = ['manta_storm', 'whale_pod'];
 
 function easeInOutCubic(t){
   const c = Math.max(0, Math.min(1, t));
@@ -1242,6 +1891,7 @@ const SELF_MASTERED_DAILY_CAP = 10;
 const SPEC_LIST = [
   { id: 'manta_storm',     name: '鬼蝠魟風暴' },
   { id: 'whale_pod',       name: '藍鯨群伴游' },
+  { id: 'humpback_breach', name: '大翅鯨躍身擊浪' },
   { id: 'grand_migration', name: '千魚大迴游（全物種）' }
 ];
 
@@ -1419,8 +2069,13 @@ function ledgerTotals(ledger){
     if(r.deepReview) deepReviewCount++;
     if(r.firstMastery) masteryCount++;
   }
+  const ps = Object.values((ledger && ledger.claimed && ledger.claimed.papers) || {});
+  let completedPaperCount = 0;
+  for(const p of ps){
+    if(p && p.complete) completedPaperCount++;
+  }
   const pointCount = Object.keys((ledger && ledger.claimed && ledger.claimed.points) || {}).length;
-  return { practiceCount, reviewCount, deepReviewCount, masteryCount, pointCount };
+  return { practiceCount, reviewCount, deepReviewCount, masteryCount, pointCount, completedPaperCount };
 }
 
 function selectPrimaryFeedback(events){
@@ -1582,6 +2237,7 @@ const RewardEngine = {
     if(!Array.isArray(ledger.unlocked.formations) || !ledger.unlocked.formations.length) ledger.unlocked.formations = ['free'];
 
     const prog = effectiveProgress({ mastered: totals.masteryCount, reviewed: totals.reviewCount });
+    const exLimit = exhibitLimitOf(totals.completedPaperCount);
     const newlyUnlockedSpecies = [];
     for(const sp of SPECIES_CATALOG){
       let cur = ledger.unlocked.species[sp.id];
@@ -1599,7 +2255,7 @@ const RewardEngine = {
         cur.perm = true;
         if(sp.startLayer === 'far' && STAGE_RANK[cur.stage] < STAGE_RANK.mid) cur.stage = 'mid';
         newlyUnlockedSpecies.push({ sp, kind: 'mid' });
-        if(Array.isArray(ledger.exhibit) && ledger.exhibit.length < MAX_EXHIBIT && !ledger.exhibit.includes(sp.id)){
+        if(Array.isArray(ledger.exhibit) && ledger.exhibit.length < exLimit && !ledger.exhibit.includes(sp.id)){
           ledger.exhibit.push(sp.id);
         }
       }
@@ -1873,7 +2529,9 @@ const ExamReviewAdapter = {
     const unlockedFormations = Array.isArray(ledger && ledger.unlocked && ledger.unlocked.formations) && ledger.unlocked.formations.length
       ? [...ledger.unlocked.formations]
       : ['free'];
-    const exhibit = normalizeExhibit(ledger ? ledger.exhibit : null, unlockedSpecies);
+    const completedPapers = totals.completedPaperCount || 0;
+    const exhibitLimit = exhibitLimitOf(completedPapers);
+    const exhibit = normalizeExhibit(ledger ? ledger.exhibit : null, unlockedSpecies, exhibitLimit);
     const tickets = Math.max(0, Math.floor(Number(ledger && ledger.tickets) || 0));
     const specQuota = Math.max(0, Math.floor(Number(ledger && ledger.specQuota) || 0));
     const clam = ledger && ledger.clam ? { ...ledger.clam } : { initialGranted: false, active: false, opened: false, pending: 0, x: 150 };
@@ -1881,6 +2539,8 @@ const ExamReviewAdapter = {
     return {
       source: 'exam-review',
       paperCount: snapshot.paperCount,
+      completedPapers,
+      exhibitLimit,
       totalGraded: totals.practiceCount,
       mastered: totals.masteryCount,
       reviewed: totals.reviewCount,
@@ -1918,7 +2578,9 @@ const SimAdapter = {
     const unlockedZones = deriveUnlockedZones(totals);
     const unlockedSpecies = deriveUnlockedSpecies(prog);
     const unlockedFormations = deriveUnlockedFormations(totals);
-    const exhibit = normalizeExhibit(customExhibit === undefined ? null : customExhibit, unlockedSpecies);
+    const completedPapers = Math.floor(Math.max(0, Number(totalGraded) || 0) / 25);
+    const exhibitLimit = exhibitLimitOf(completedPapers);
+    const exhibit = normalizeExhibit(customExhibit === undefined ? null : customExhibit, unlockedSpecies, exhibitLimit);
     const tickets = Math.max(0, Math.floor(Number(customTickets === undefined ? 10 : customTickets) || 0));
     const specQuota = Math.max(0, Math.floor(Number(customSpecQuota === undefined ? 3 : customSpecQuota) || 0));
     const clam = customClam ? { ...customClam } : { initialGranted: true, active: false, opened: false, pending: 0, x: 150 };
@@ -1926,6 +2588,8 @@ const SimAdapter = {
     return {
       source: 'sim',
       paperCount: Math.max(1, Math.round(totalGraded / 25)),
+      completedPapers,
+      exhibitLimit,
       totalGraded,
       mastered,
       reviewed,
@@ -2055,17 +2719,15 @@ function drawBlueWhale(ctx, matrix, palette, x, y, flipX, tint, time, phase, isF
 }
 
 function whaleSharkCol(u, time, phase, isFar){
-  const omega = 2.4;
-  const kWave = 4.2;
+  const omega = 1.9;
+  const kWave = 3.2;
   let lat = 0;
-  if(u > 0.24){
-    const s = (u - 0.24) / 0.76;
-    lat = Math.pow(s, 1.15) * Math.sin(time * omega + phase - u * kWave);
+  if(u > 0.80){
+    const s = (u - 0.80) / 0.20;
+    lat = Math.pow(s, 1.15) * Math.sin(time * omega + phase - s * kWave * 0.45);
   }
-  const dyMax = isFar ? 1.2 : 1.9;
-  const dy = Math.round(lat * dyMax);
-  const compress = 0.08 * lat * lat + (u > 0.80 ? 0.34 * Math.abs(lat) : 0);
-  return { lat, dy, compress };
+  const compress = u > 0.80 ? 0.42 * Math.abs(lat) : 0;
+  return { lat, dy: 0, compress };
 }
 
 function drawWhaleShark(ctx, matrix, palette, x, y, flipX, tint, time, phase, isFar){
@@ -2086,9 +2748,10 @@ function drawWhaleShark(ctx, matrix, palette, x, y, flipX, tint, time, phase, is
   }
   const tailLat = whaleSharkCol(1, time, phase, isFar).lat;
   const dirSign = flipX ? -1 : 1;
-  const tipLagX = Math.round(Math.sin(time * 2.4 + phase - 4.8) * 1.1) * dirSign;
-  const pecSwayX = Math.round(Math.sin(time * 2.4 + phase - 1.1) * 0.9) * dirSign;
+  const tipLagX = Math.round(Math.sin(time * 1.9 + phase - 1.8) * 1.1) * dirSign;
+  const pecSwayX = Math.sin(time * 1.9 + phase - 1.1) * 0.9 * dirSign;
   const tipRows = isFar ? 2 : 3;
+  const botTipRow = isFar ? 9 : 12;
   const drawCol = c => {
     const info = cols[c];
     for(let r = 0; r < h; r++){
@@ -2097,8 +2760,11 @@ function drawWhaleShark(ctx, matrix, palette, x, y, flipX, tint, time, phase, is
       const col = tint || (palette && palette[ch]);
       if(!col) continue;
       let px = info.sx;
-      if(info.u > 0.85 && r <= tipRows) px += tipLagX;
-      else if(!isFar && r >= 13 && c >= 23 && c <= 35) px += pecSwayX;
+      if(info.u > 0.84 && (r <= tipRows || r >= botTipRow)) px += tipLagX;
+      else if(!isFar && r >= 14 && c >= 23 && c <= 35){
+        const finT = (r - 13) / 4;
+        px += Math.round(pecSwayX * finT);
+      }
       ctx.fillStyle = col;
       ctx.fillRect(px, iy + r + info.dy, 1, 1);
     }
@@ -2176,6 +2842,7 @@ class OceanEngine {
       phaseDur: 0,
       queue: [],
       creatures: [],
+      breach: null,
       omenSils: [],
       omenRipples: [],
       omenAcc: 0,
@@ -2491,9 +3158,7 @@ class OceanEngine {
 
   triggerPearlMiracle(followUp){
     if(this.spectacle.phase !== 'idle') return false;
-    const next = (followUp === 'manta_storm' || followUp === 'whale_pod')
-      ? followUp
-      : (Math.random() < 0.5 ? 'manta_storm' : 'whale_pod');
+    const next = PEARL_SPECTACLE_POOL.includes(followUp) ? followUp : PEARL_SPECTACLE_POOL[Math.floor(Math.random() * PEARL_SPECTACLE_POOL.length)];
     this.spectacle.queue = [next];
     if(!this.triggerSpectacle('grand_migration', { keepQueue: true })){
       this.spectacle.queue = [];
@@ -2754,6 +3419,7 @@ class OceanEngine {
       for(const f of this.school) f.exitDir = f.y < 88 ? -1 : 1;
       for(const v of this.visitors) v.exitDir = (v.y + v.sh / 2) < 88 ? -1 : 1;
     }
+    sp.breach = null;
     if(cfg.id === 'manta_storm'){
       for(let i = 0; i < 6; i++){
         sp.omenSils.push({
@@ -2765,6 +3431,12 @@ class OceanEngine {
       }
     }else if(cfg.id === 'whale_pod'){
       sp.omenRipples.push({ x: sp.dir > 0 ? 96 : 224, y: 42, r: 4, maxR: 72, life: 0, maxLife: 2.2 });
+    }else if(cfg.id === 'humpback_breach'){
+      sp.diverX = sp.dir > 0 ? 116 : 196;
+      sp.diverY = 104;
+      this.diver.targetX = sp.diverX;
+      this.diver.targetY = sp.diverY;
+      sp.omenRipples.push({ x: sp.dir > 0 ? 174 : 146, y: 24, r: 5, maxR: 68, life: 0, maxLife: 2.1 });
     }else{
       for(let i = 0; i < 10; i++){
         sp.omenSils.push({
@@ -2777,6 +3449,101 @@ class OceanEngine {
     }
     if(this.onSpectacleChange) this.onSpectacleChange(sp.phase, sp.type);
     return true;
+  }
+
+  initBreachState(){
+    const dir = this.spectacle.dir || 1;
+    const seaY = 118;
+    const bx = dir > 0 ? 156 : 164;
+    const launchX = Math.round(bx - dir * 16);
+    const impactX = Math.round(bx + dir * 20);
+    const diverSurfX = dir > 0 ? 28 : 278;
+    const drops = Array.from({ length: 60 }, (_, i) => {
+      const a = -Math.PI * (0.12 + hash01(i * 17 + 3) * 0.76);
+      const spd = 44 + hash01(i * 23 + 7) * 62;
+      return {
+        dx0: (hash01(i * 11 + 5) - 0.5) * 62,
+        vx: Math.cos(a) * spd * 0.72,
+        vy0: Math.sin(a) * spd,
+        delay: hash01(i * 29 + 1) * 0.26,
+        size: i % 4 === 0 ? 2 : 1,
+        hi: i % 3 !== 0
+      };
+    });
+    const cols = Array.from({ length: 13 }, (_, i) => {
+      const u = (i - 6) / 6;
+      return {
+        dx: Math.round(u * 46),
+        w: 8 + (i % 2 === 0 ? 2 : 0),
+        hScale: (1 - 0.34 * u * u) * (0.86 + hash01(i * 31 + 2) * 0.22),
+        phase: i * 1.15
+      };
+    });
+    const stars = Array.from({ length: 24 }, (_, i) => ({
+      x: Math.round(hash01(i * 41 + 3) * (LOGICAL_W - 6)) + 3,
+      y: Math.round(hash01(i * 43 + 7) * 76) + 4,
+      p: i * 0.9
+    }));
+    return { dir, seaY, bx, launchX, impactX, diverSurfX, animT: 0, drops, cols, stars };
+  }
+
+  breachTimelineAt(t){
+    const seaY = 118;
+    const sm = HUMPBACK_BREACH_CFG.scale;
+    const frames = HUMPBACK_BREACH_FRAMES;
+    const bboxes = HUMPBACK_BREACH_BBOXES;
+    const effW = frames[0][0].length;
+    const apexIdx = Math.min(frames.length - 1, Math.round((frames.length - 1) * 0.68));
+    const apexBox = bboxes[apexIdx];
+    const slamIdx = frames.length - 1;
+    const slamBox = bboxes[slamIdx];
+
+    const apexAbovePx = Math.round((HUMPBACK_BREACH_CFG.emergePct / 100) * apexBox.h);
+    const apexWy = Math.round(seaY - apexBox.minY - apexAbovePx);
+    const startWy = Math.round(seaY - apexBox.minY - apexBox.h * 0.08);
+    const slamHoldWy = Math.round(seaY - slamBox.minY - Math.max(12, slamBox.h * (HUMPBACK_BREACH_CFG.emergePct / 100) * 0.72));
+    const submergedWy = Math.round(seaY - slamBox.minY + 4);
+
+    let whaleVisible = false, frameIdx = 0, wxShift = -18, wy = startWy, plunging = false;
+    if(t >= 0.60 && t <= 3.10){
+      const u = Math.max(0, Math.min(1, (t - 0.60) / 2.50));
+      whaleVisible = true;
+      frameIdx = Math.min(frames.length - 1, Math.floor(u * frames.length));
+      wxShift = u * 36 - 18;
+      if(u < 0.62){
+        const k = u / 0.62;
+        wy = Math.round(startWy + (apexWy - startWy) * Math.sin(k * Math.PI * 0.5));
+      }else{
+        const k = (u - 0.62) / 0.38;
+        wy = Math.round(apexWy + (slamHoldWy - apexWy) * (k * k));
+      }
+    }else if(t > 3.10 && t <= 3.85){
+      const pu = Math.max(0, Math.min(1, (t - 3.10) / 0.75));
+      whaleVisible = true;
+      plunging = true;
+      frameIdx = slamIdx;
+      wxShift = 18 + pu * 5;
+      wy = Math.round(slamHoldWy + (submergedWy - slamHoldWy) * (pu * pu));
+    }
+
+    const impT = t - 3.25;
+    const splashActive = t >= 3.25 && t <= HUMPBACK_BREACH_CFG.splashEndT;
+    const hMul = Math.min(2.15, 0.72 + sm * 0.48);
+    const wMul = Math.min(2.20, 0.65 + sm * 0.52);
+    let splashPeakH = 0;
+    if(splashActive){
+      const easeOut = x => { const c = Math.max(0, Math.min(1, x)); return 1 - Math.pow(1 - c, 3); };
+      if(impT < 0.36) splashPeakH = 44 * hMul * easeOut(impT / 0.36);
+      else if(impT < 1.05) splashPeakH = (44 - ((impT - 0.36) / 0.69) * 5) * hMul;
+      else if(impT < 2.95){
+        const u = (impT - 1.05) / 1.90;
+        splashPeakH = Math.max(0, 39 * hMul * (1 - u * u));
+      }
+      splashPeakH = Math.min(seaY - 6, splashPeakH);
+    }
+
+    const boil = t < 1.15 ? (t < 0.60 ? (t / 0.60) : Math.max(0, 1 - (t - 0.60) / 0.55)) : 0;
+    return { seaY, effW, whaleVisible, plunging, frameIdx, wxShift, wy, boil, splashActive, impT, splashPeakH, hMul, wMul, apexAbovePx, apexBoxH: apexBox.h, apexMinY: apexBox.minY };
   }
 
   initSpectacleCreatures(type){
@@ -2920,90 +3687,116 @@ class OceanEngine {
         });
       };
       const bwYs = shuf([20, 48, 76]);
-      const bwDs = shuf([0, 76, 150]);
+      const bwDs = shuf([0, 62, 124]);
       for(let i = 0; i < 3; i++){
         const y = Math.max(16, Math.min(84, bwYs[i] + Math.round((Math.random() - 0.5) * 14)));
-        const d = Math.max(0, bwDs[i] + Math.round((Math.random() - 0.5) * 24));
-        addSwim('bluewhale', 'mid', 1, y, 13.0 + Math.random() * 2.4, d);
+        const d = Math.max(0, bwDs[i] + Math.round((Math.random() - 0.5) * 18));
+        addSwim('bluewhale', 'mid', 1, y, 15.0 + Math.random() * 2.0, d);
       }
       const wsYs = shuf([24, 56, 86]);
-      const wsDs = shuf([16, 92, 168]);
+      const wsDs = shuf([14, 90, 168]);
       for(let i = 0; i < 3; i++){
         const y = Math.max(20, Math.min(94, wsYs[i] + Math.round((Math.random() - 0.5) * 16)));
-        const d = Math.max(4, wsDs[i] + Math.round((Math.random() - 0.5) * 26));
-        addSwim('whaleshark', 'mid', 1, y, 15.0 + Math.random() * 2.8, d);
+        const d = Math.max(4, wsDs[i] + Math.round((Math.random() - 0.5) * 20));
+        addSwim('whaleshark', 'mid', 1, y, 16.5 + Math.random() * 2.5, d);
       }
       const mtYs = shuf([20, 38, 58, 76, 94]);
-      const mtDs = shuf([8, 54, 100, 148, 196]);
+      const mtDs = shuf([10, 68, 128, 188, 248]);
       const mtLayers = shuf([1, 1, 1, 2, 2]);
       for(let i = 0; i < 5; i++){
         const y = Math.max(18, Math.min(100, mtYs[i] + Math.round((Math.random() - 0.5) * 12)));
-        const d = Math.max(0, mtDs[i] + Math.round((Math.random() - 0.5) * 24));
-        addSwim('manta', 'mid', mtLayers[i], y, 18.0 + Math.random() * 4.0, d);
+        const d = Math.max(0, mtDs[i] + Math.round((Math.random() - 0.5) * 20));
+        addSwim('manta', 'mid', mtLayers[i], y, 19.5 + Math.random() * 3.5, d);
       }
       const ttYs = shuf([28, 62, 96]);
-      const ttDs = shuf([24, 108, 192]);
+      const ttDs = shuf([22, 108, 194]);
       for(let i = 0; i < 3; i++){
         const y = Math.max(22, Math.min(106, ttYs[i] + Math.round((Math.random() - 0.5) * 16)));
-        const d = Math.max(6, ttDs[i] + Math.round((Math.random() - 0.5) * 28));
-        addSwim('turtle', 'mid', i === 0 ? 2 : 1, y, 15.5 + Math.random() * 3.5, d);
+        const d = Math.max(6, ttDs[i] + Math.round((Math.random() - 0.5) * 20));
+        addSwim('turtle', 'mid', i === 0 ? 2 : 1, y, 17.5 + Math.random() * 2.5, d);
       }
+      const hbYs = shuf([30, 66]);
+      const hbDs = shuf([40, 130]);
+      for(let i = 0; i < 2; i++){
+        const y = hbYs[i] + Math.round((Math.random() - 0.5) * 10);
+        const d = Math.max(0, hbDs[i] + Math.round((Math.random() - 0.5) * 18));
+        addSwim('humpback', 'mid', 1, y, 15.5 + Math.random() * 2.0, d);
+      }
+      let lastGiantExitT = 26;
+      for(const c of list){
+        if(!GIANT_IDS.has(c.spId)) continue;
+        const travel = c.dir > 0 ? (LOGICAL_W + 14 - c.x) : (c.x + c.sw + 14);
+        const t = travel / Math.max(1, Math.abs(c.vx));
+        if(t > lastGiantExitT) lastGiantExitT = t;
+      }
+      const smallTargetEndT = Math.max(20, lastGiantExitT - 2.0);
       const smallPlan = [
-        ['bonito', 'mid', 2, 4, [30, 96], [30, 37]],
-        ['bonito', 'near', 3, 2, [58, 114], [32, 38]],
-        ['tang', 'mid', 2, 3, [42, 106], [21, 27]],
-        ['tang', 'near', 3, 2, [74, 128], [22, 28]],
-        ['angelfish', 'mid', 2, 3, [48, 110], [16, 21]],
-        ['angelfish', 'near', 3, 1, [86, 128], [17, 21]],
-        ['clownfish', 'mid', 2, 2, [76, 114], [18, 22]],
-        ['clownfish', 'near', 3, 3, [96, 138], [19, 23]],
-        ['butterfly', 'mid', 2, 2, [60, 112], [19, 23]],
-        ['butterfly', 'near', 3, 3, [82, 132], [20, 24]],
-        ['golden', 'mid', 2, 2, [44, 104], [24, 29]],
-        ['golden', 'near', 3, 2, [70, 122], [25, 30]],
-        ['jellyfish', 'mid', 2, 2, [38, 96], [10, 13]],
-        ['jellyfish', 'near', 3, 1, [54, 112], [11, 14]],
-        ['cuttlefish', 'mid', 2, 1, [74, 112], [14, 18]],
-        ['cuttlefish', 'near', 3, 1, [98, 134], [15, 18]],
-        ['puffer', 'mid', 2, 1, [68, 110], [15, 19]],
-        ['puffer', 'near', 3, 1, [92, 130], [16, 19]]
+        ['bonito', 'mid', 2, 8, [28, 96], [34, 42]],
+        ['bonito', 'near', 3, 4, [56, 114], [36, 44]],
+        ['golden', 'mid', 2, 4, [40, 104], [28, 34]],
+        ['golden', 'near', 3, 3, [68, 122], [30, 36]],
+        ['tang', 'mid', 2, 6, [40, 106], [26, 32]],
+        ['tang', 'near', 3, 3, [72, 128], [27, 33]],
+        ['butterfly', 'mid', 2, 5, [58, 112], [23, 28]],
+        ['butterfly', 'near', 3, 4, [80, 132], [24, 29]],
+        ['clownfish', 'mid', 2, 5, [74, 114], [22, 26]],
+        ['clownfish', 'near', 3, 4, [94, 138], [23, 27]],
+        ['angelfish', 'mid', 2, 4, [46, 110], [19, 24]],
+        ['angelfish', 'near', 3, 2, [84, 128], [20, 25]],
+        ['puffer', 'mid', 2, 2, [68, 110], [18, 22]],
+        ['puffer', 'near', 3, 2, [92, 130], [19, 23]],
+        ['cuttlefish', 'mid', 2, 2, [74, 112], [18, 22]],
+        ['cuttlefish', 'near', 3, 2, [98, 134], [19, 23]],
+        ['dumbo', 'mid', 2, 2, [76, 116], [16, 20]],
+        ['dumbo', 'near', 3, 2, [98, 136], [17, 21]],
+        ['jellyfish', 'mid', 2, 3, [38, 96], [14.5, 17.5]],
+        ['jellyfish', 'near', 3, 2, [54, 112], [15.0, 18.0]]
       ];
       for(const [spId, sLy, ly, cnt, yB, spdB] of smallPlan){
+        const frames = SPECIES_SPRITES[spId][sLy];
+        const sw = frames[0][0].length;
         const stepY = (yB[1] - yB[0]) / Math.max(1, cnt);
-        const stepD = 240 / Math.max(1, cnt);
         const slots = shuf(Array.from({ length: cnt }, (_, i) => i));
         for(let i = 0; i < cnt; i++){
           const y = Math.round(yB[0] + (slots[i] + 0.15 + Math.random() * 0.7) * stepY);
-          const d = Math.round(i * stepD + Math.random() * Math.min(48, stepD * 0.75));
           const spd = spdB[0] + Math.random() * (spdB[1] - spdB[0]);
+          const maxD = Math.max(0, spd * smallTargetEndT - (LOGICAL_W + 14 + sw + 10));
+          const frac = (i + 0.15 + Math.random() * 0.7) / Math.max(1, cnt);
+          const d = Math.round(frac * maxD);
           addSwim(spId, sLy, ly, y, spd, d);
         }
       }
       const crabF = SPECIES_SPRITES.crab.mid;
       for(let i = 0; i < 2; i++){
-        const d = i === 0 ? (6 + Math.random() * 18) : (95 + Math.random() * 45);
+        const spd = 14.0 + Math.random() * 2.0;
+        const maxD = Math.max(0, spd * smallTargetEndT - (LOGICAL_W + 14 + crabF[0][0].length));
+        const d = Math.round(maxD * (i === 0 ? (0.06 + Math.random() * 0.2) : (0.5 + Math.random() * 0.38)));
         const crabX = xFromNose(d, crabF[0][0].length);
         const crabCx = Math.max(0, Math.min(LOGICAL_W - 1, Math.round(crabX)));
         list.push({
           kind:'species', spId:'crab', spriteLayer:'mid', layer:2,
           x: crabX, y: this.terrain.midFloor[crabCx] - crabF[0].length + 1,
           baseY: this.terrain.midFloor[crabCx] - crabF[0].length + 1,
-          vx: dir * (11 + Math.random() * 2.5), vy: 0, dir, sw: crabF[0][0].length, sh: crabF[0].length,
+          vx: dir * spd, vy: 0, dir, sw: crabF[0][0].length, sh: crabF[0].length,
           phase: Math.random() * 6.28, animRate: 5.0
         });
       }
       const nudiF = SPECIES_SPRITES.nudibranch.near;
-      [10 + Math.random() * 24, LOGICAL_W - 44 + Math.random() * 20].forEach((nx, i) => {
+      const nudiMinSpd = (LOGICAL_W + 14 + nudiF[0][0].length + 24) / Math.max(20, smallTargetEndT - 1);
+      for(let i = 0; i < 2; i++){
+        const spd = Math.max(12.2, nudiMinSpd) + Math.random() * 1.2;
+        const maxD = Math.max(0, spd * smallTargetEndT - (LOGICAL_W + 14 + nudiF[0][0].length));
+        const d = Math.round(maxD * (i === 0 ? (0.05 + Math.random() * 0.2) : (0.45 + Math.random() * 0.4)));
+        const nx = xFromNose(d, nudiF[0][0].length);
         const nudiCx = Math.max(0, Math.min(LOGICAL_W - 1, Math.round(nx)));
         list.push({
           kind:'species', spId:'nudibranch', spriteLayer:'near', layer:4,
           x: nx, y: this.fgLedgeY(nudiCx) - nudiF[0].length + 2,
           baseY: this.fgLedgeY(nudiCx) - nudiF[0].length + 2,
-          vx: (i === 0 ? 1 : -1) * (3.5 + Math.random() * 1.5), vy: 0, dir: i === 0 ? 1 : -1,
-          sw: nudiF[0][0].length, sh: nudiF[0].length,
+          vx: dir * spd, vy: 0, dir, sw: nudiF[0][0].length, sh: nudiF[0].length,
           variant: Math.random() < 0.5 ? 'nudiY' : 'nudiB', phase: Math.random() * 6.28, animRate: 2.0
         });
-      });
+      }
     }
     return list;
   }
@@ -3017,16 +3810,19 @@ class OceanEngine {
     for(let i = sp.omenSils.length - 1; i >= 0; i--){
       const s = sp.omenSils[i];
       s.x += s.vx * dt;
-      if((sp.dir > 0 && s.x > LOGICAL_W + 16) || (sp.dir < 0 && s.x < -20)){
+      if(s.vy) s.y += s.vy * dt;
+      if((sp.dir > 0 && s.x > LOGICAL_W + 16) || (sp.dir < 0 && s.x < -90) || s.y < -40){
         sp.omenSils.splice(i, 1);
       }
     }
 
     if(sp.phase === 'omen'){
       sp.omenAcc += dt;
-      if(sp.type === 'whale_pod' && sp.omenAcc >= 1.05){
+      if((sp.type === 'whale_pod' || sp.type === 'humpback_breach') && sp.omenAcc >= 0.95){
         sp.omenAcc = 0;
-        sp.omenRipples.push({ x: 84 + Math.random() * 52, y: 34 + Math.random() * 24, r: 4, maxR: 76, life: 0, maxLife: 2.2 });
+        const rx = sp.type === 'humpback_breach' ? (sp.dir > 0 ? 152 + Math.random() * 44 : 124 + Math.random() * 44) : (84 + Math.random() * 52);
+        const ry = sp.type === 'humpback_breach' ? (16 + Math.random() * 16) : (34 + Math.random() * 24);
+        sp.omenRipples.push({ x: rx, y: ry, r: 4, maxR: 76, life: 0, maxLife: 2.1 });
       }
       for(let i = sp.omenRipples.length - 1; i >= 0; i--){
         const rp = sp.omenRipples[i];
@@ -3083,7 +3879,7 @@ class OceanEngine {
           c.x += c.vx * dt;
           const bobAmp = c.spId === 'jellyfish' ? 6 : (GIANT_IDS.has(c.spId) ? 0 : 2.5);
           c.y = c.baseY + Math.sin(this.time * 1.4 + c.phase) * bobAmp;
-          if(c.spId === 'bluewhale'){
+          if(c.spId === 'bluewhale' || c.spId === 'humpback'){
             c.bubbleAcc += dt;
             if(c.bubbleAcc >= 0.42){
               c.bubbleAcc = 0;
@@ -3136,12 +3932,39 @@ class OceanEngine {
     const visHidden = this.visitors.every(v => v.layer === 'far' || v.id === 'crab' || v.id === 'nudibranch' || v.y + v.sh <= LETTERBOX_H || v.y >= LOGICAL_H - LETTERBOX_H || v.x + v.sw <= 0 || v.x >= LOGICAL_W);
 
     if(sp.phase === 'bar_in' && sp.timer >= sp.phaseDur && ((schoolHidden && visHidden) || sp.timer >= sp.phaseDur + 2.8)){
-      this.clearPearlBloom();
       this.visitors.length = 0;
-      sp.creatures = this.initSpectacleCreatures(sp.type);
-      sp.phase = 'enter';
+      if(sp.type === 'humpback_breach'){
+        sp.creatures = [];
+        sp.breach = this.initBreachState();
+        sp.breach.climbFromX = this.diver.x;
+        sp.breach.climbFromY = this.diver.y;
+        sp.phase = 'breach_climb';
+        sp.timer = 0;
+        sp.phaseDur = SPECTACLE_DUR.breach_climb;
+      }else{
+        this.clearPearlBloom();
+        sp.creatures = this.initSpectacleCreatures(sp.type);
+        sp.phase = 'enter';
+        sp.timer = 0;
+        sp.phaseDur = sp.type === 'whale_pod' ? SPECTACLE_DUR.enter_whale : SPECTACLE_DUR.enter_manta;
+      }
+      if(this.onSpectacleChange) this.onSpectacleChange(sp.phase, sp.type);
+    }else if(sp.phase === 'breach_climb' && sp.timer >= sp.phaseDur){
+      sp.phase = 'breach_ascent';
       sp.timer = 0;
-      sp.phaseDur = sp.type === 'whale_pod' ? SPECTACLE_DUR.enter_whale : SPECTACLE_DUR.enter_manta;
+      sp.phaseDur = SPECTACLE_DUR.breach_ascent;
+      if(this.onSpectacleChange) this.onSpectacleChange(sp.phase, sp.type);
+    }else if(sp.phase === 'breach_ascent' && sp.timer >= sp.phaseDur){
+      this.clearPearlBloom();
+      sp.phase = 'breach_surface';
+      sp.timer = 0;
+      sp.phaseDur = SPECTACLE_DUR.breach_surface;
+      if(this.onSpectacleChange) this.onSpectacleChange(sp.phase, sp.type);
+    }else if(sp.phase === 'breach_surface' && sp.timer >= sp.phaseDur){
+      if(sp.breach) sp.breach.animT = 0;
+      sp.phase = 'active';
+      sp.timer = 0;
+      sp.phaseDur = SPECTACLE_DUR.breach_active;
       if(this.onSpectacleChange) this.onSpectacleChange(sp.phase, sp.type);
     }else if(sp.phase === 'enter' && sp.timer >= sp.phaseDur){
       sp.phase = 'bar_out';
@@ -3154,7 +3977,24 @@ class OceanEngine {
       sp.phaseDur = SPECTACLE_DUR.active;
       if(this.onSpectacleChange) this.onSpectacleChange(sp.phase, sp.type);
     }else if(sp.phase === 'active'){
-      if(useLetterbox && maxTimeLeft <= SPECTACLE_DUR.exit_bar_lead){
+      if(sp.type === 'humpback_breach'){
+        if(sp.breach){
+          const holdLeft = Math.max(0, HUMPBACK_BREACH_CFG.introHold - (sp.timer - dt));
+          const animDt = Math.max(0, dt - holdLeft);
+          const subN = Math.max(1, Math.ceil(animDt / 0.05));
+          const subDt = animDt / subN;
+          for(let k = 0; k < subN; k++){
+            sp.breach.animT += subDt * humpbackSpeedAt(sp.breach.animT);
+          }
+        }
+        const done = sp.breach ? (sp.breach.animT >= HUMPBACK_BREACH_CFG.animDur) : (sp.timer >= sp.phaseDur);
+        if(done){
+          sp.phase = 'outro_bar_in';
+          sp.timer = 0;
+          sp.phaseDur = 1.5;
+          if(this.onSpectacleChange) this.onSpectacleChange(sp.phase, sp.type);
+        }
+      }else if(useLetterbox && maxTimeLeft <= SPECTACLE_DUR.exit_bar_lead){
         sp.phase = 'outro_bar_in';
         sp.timer = 0;
         sp.phaseDur = SPECTACLE_DUR.bar_in;
@@ -3167,16 +4007,47 @@ class OceanEngine {
       }
     }else if(sp.phase === 'outro_bar_in' && sp.timer >= sp.phaseDur && remaining === 0){
       sp.creatures = [];
+      if(sp.type === 'humpback_breach'){
+        sp.phase = 'breach_dive';
+        sp.timer = 0;
+        sp.phaseDur = SPECTACLE_DUR.breach_dive;
+      }else{
+        sp.phase = 'outro_fish';
+        sp.timer = 0;
+        sp.phaseDur = SPECTACLE_DUR.outro_fish;
+        for(let i = 0; i < this.school.length; i++){
+          const f = this.school[i];
+          const fromTop = i % 2 === 0;
+          const rank = Math.floor(i / 2) % 4;
+          const hDir = (i % 4 < 2) ? 1 : -1;
+          f.x = 26 + (((i * 0.6180339887 + Math.random() * 0.08) % 1) * (LOGICAL_W - 64));
+          f.y = fromTop ? (LETTERBOX_H - 8 - rank * 7) : (LOGICAL_H - LETTERBOX_H + 5 + rank * 7);
+          f.vx = hDir * (10 + (i % 3) * 2);
+          f.vy = (fromTop ? 1 : -1) * (11 + (i % 3) * 1.5);
+          f.dir = hDir;
+          f.inTargetY = fromTop ? (58 + (i % 3) * 10) : (100 + (i % 3) * 8);
+        }
+      }
+      if(this.onSpectacleChange) this.onSpectacleChange(sp.phase, sp.type);
+    }else if(sp.phase === 'breach_dive' && sp.timer >= sp.phaseDur){
+      sp.breach = null;
       sp.phase = 'outro_fish';
       sp.timer = 0;
       sp.phaseDur = SPECTACLE_DUR.outro_fish;
+      this.diver.x = 148;
+      this.diver.y = LETTERBOX_H - 12;
+      this.diver.vx = 0;
+      this.diver.vy = 14;
+      this.diver.dir = 1;
+      this.diver.targetX = 152;
+      this.diver.targetY = 82;
       for(let i = 0; i < this.school.length; i++){
         const f = this.school[i];
         const fromTop = i % 2 === 0;
         const rank = Math.floor(i / 2) % 4;
         const hDir = (i % 4 < 2) ? 1 : -1;
         f.x = 26 + (((i * 0.6180339887 + Math.random() * 0.08) % 1) * (LOGICAL_W - 64));
-        f.y = fromTop ? (LETTERBOX_H - 8 - rank * 7) : (LOGICAL_H - LETTERBOX_H + 5 + rank * 7);
+        f.y = fromTop ? (LETTERBOX_H - 14 - rank * 7) : (LOGICAL_H - LETTERBOX_H + 11 + rank * 7);
         f.vx = hDir * (10 + (i % 3) * 2);
         f.vy = (fromTop ? 1 : -1) * (11 + (i % 3) * 1.5);
         f.dir = hDir;
@@ -3195,18 +4066,24 @@ class OceanEngine {
       sp.timer = 0;
       sp.phaseDur = 0;
       if(this.onSpectacleChange) this.onSpectacleChange(sp.phase, null);
-    }else if(sp.phase === 'exiting' && (remaining === 0 || sp.timer >= sp.phaseDur)){
-      sp.creatures = [];
-      const nextType = sp.queue && sp.queue.length ? sp.queue.shift() : null;
-      if(nextType){
-        this.triggerSpectacle(nextType, { keepQueue: true });
-      }else{
-        this.clearPearlBloom();
-        sp.phase = 'idle';
-        sp.type = null;
-        sp.timer = 0;
-        sp.phaseDur = 0;
-        if(this.onSpectacleChange) this.onSpectacleChange(sp.phase, null);
+    }else if(sp.phase === 'exiting'){
+      const giantsLeft = sp.creatures.filter(c => GIANT_IDS.has(c.spId) && (c.dir > 0 ? c.x <= LOGICAL_W + 12 : c.x + c.sw >= -12)).length;
+      const done = sp.type === 'grand_migration'
+        ? (giantsLeft === 0 || sp.timer >= 60)
+        : (remaining === 0 || sp.timer >= sp.phaseDur);
+      if(done){
+        sp.creatures = [];
+        const nextType = sp.queue && sp.queue.length ? sp.queue.shift() : null;
+        if(nextType){
+          this.triggerSpectacle(nextType, { keepQueue: true });
+        }else{
+          this.clearPearlBloom();
+          sp.phase = 'idle';
+          sp.type = null;
+          sp.timer = 0;
+          sp.phaseDur = 0;
+          if(this.onSpectacleChange) this.onSpectacleChange(sp.phase, null);
+        }
       }
     }
   }
@@ -3398,6 +4275,7 @@ class OceanEngine {
         ax += bf.sepX * 14 + (f.dir * 9 - f.vx) * 1.2;
         ay += bf.sepY * 14 + (eDir * 15 - f.vy) * 2.2;
       }else if(gatherIn){
+        if(this.spectacle.type === 'humpback_breach' && this.spectacle.timer < 0.55) continue;
         const ty = f.inTargetY != null ? f.inTargetY : 86;
         ax += bf.sepX * 16 + (f.dir * 11 - f.vx) * 0.9;
         ay += bf.sepY * 14 + (ty - f.y) * 1.1;
@@ -3533,6 +4411,18 @@ class OceanEngine {
       if(this.spawnAcc >= SPAWN_CHECK_SEC){
         this.spawnAcc -= SPAWN_CHECK_SEC;
         if(this.spawnAcc > SPAWN_CHECK_SEC) this.spawnAcc = 0;
+        const permSet = new Set();
+        for(const sp of SPECIES_CATALOG){
+          if(speciesStatus(sp, this.metrics).permUnlocked) permSet.add(sp.id);
+        }
+        const exLimit = Math.max(EXHIBIT_BASE_LIMIT, Number(this.metrics && this.metrics.exhibitLimit) || exhibitLimitOf(this.metrics && this.metrics.completedPapers));
+        const overflowActive = permSet.size > exLimit;
+        const activeGuestIds = new Set();
+        if(overflowActive){
+          for(const v of this.visitors){
+            if(v.layer !== 'far' && !exhibitSet.has(v.id) && permSet.has(v.id)) activeGuestIds.add(v.id);
+          }
+        }
         const pool = SPECIES_CATALOG.slice();
         for(let k = pool.length - 1; k > 0; k--){
           const j = Math.floor(Math.random() * (k + 1));
@@ -3542,7 +4432,9 @@ class OceanEngine {
         for(const sp of pool){
           if(spawnedThisTick >= MAX_SPAWN_PER_TICK) break;
           const st = speciesStatus(sp, this.metrics);
-          const specs = wildSpawnSpecs(sp, st, exhibitSet.has(sp.id));
+          const exhibited = exhibitSet.has(sp.id);
+          const allowGuest = overflowActive && st.permUnlocked && !exhibited && (activeGuestIds.has(sp.id) || activeGuestIds.size < MAX_OVERFLOW_GUESTS);
+          const specs = wildSpawnSpecs(sp, st, exhibited, allowGuest);
           for(const { layer, chance } of specs){
             if(GIANT_IDS.has(sp.id) && layer === 'mid' && this.time < (this.giantCooldowns[sp.id] || 0)) continue;
             const cap = sp.maxOnScreen[layer] || 0;
@@ -3551,6 +4443,7 @@ class OceanEngine {
             if(cnt >= cap) continue;
             if(Math.random() < chance){
               if(this.spawnSpecies(sp.id, layer, false)){
+                if(overflowActive && layer !== 'far' && !exhibited && st.permUnlocked) activeGuestIds.add(sp.id);
                 spawnedThisTick++;
                 break;
               }
@@ -3637,7 +4530,7 @@ class OceanEngine {
         }
       }
 
-      if(v.id === 'bluewhale'){
+      if(v.id === 'bluewhale' || v.id === 'humpback'){
         v.bubbleAcc += dt;
         if(v.bubbleAcc >= 0.35){
           v.bubbleAcc = 0;
@@ -3677,7 +4570,7 @@ class OceanEngine {
     let best = null, bestDist = 96;
     for(const v of this.visitors){
       if(v.layer !== 'mid') continue;
-      if(v.id !== 'turtle' && v.id !== 'manta' && v.id !== 'whaleshark' && v.id !== 'bluewhale') continue;
+      if(v.id !== 'turtle' && v.id !== 'manta' && v.id !== 'whaleshark' && v.id !== 'bluewhale' && v.id !== 'humpback') continue;
       const dist = Math.hypot(v.x + v.sw / 2 - (d.x + 8), v.y + v.sh / 2 - (d.y + 4));
       if(dist < bestDist){ bestDist = dist; best = { x: v.x + v.sw / 2, y: v.y + v.sh / 2 }; }
     }
@@ -3692,7 +4585,59 @@ class OceanEngine {
     const isLetterboxSpec = !!(this.spectacle.type && SPECTACLE_CFG[this.spectacle.type] && SPECTACLE_CFG[this.spectacle.type].useLetterbox);
     const spPhase = this.spectacle.phase;
 
-    if(isLetterboxSpec && spPhase !== 'idle'){
+    if(this.spectacle.type === 'humpback_breach' && spPhase !== 'idle'){
+      if(spPhase === 'breach_ascent'){
+        const p = Math.max(0, Math.min(1, this.spectacle.timer / Math.max(0.01, this.spectacle.phaseDur)));
+        d.gazing = false;
+        d.vx = 0;
+        d.vy = -26;
+        d.y = 130 - easeInOutCubic(p) * 86;
+      }else if(spPhase === 'breach_climb'){
+        const br = this.spectacle.breach;
+        const p = Math.max(0, Math.min(1, this.spectacle.timer / Math.max(0.01, this.spectacle.phaseDur)));
+        const tx = this.spectacle.diverX != null ? this.spectacle.diverX : 148;
+        d.gazing = false;
+        d.vx = 0;
+        d.vy = -26;
+        d.x = br.climbFromX + (tx - br.climbFromX) * p;
+        d.y = br.climbFromY + (8 - br.climbFromY) * p * p;
+      }else if(spPhase === 'outro_fish'){
+        const dx = 152 - d.x;
+        const dy = 82 - d.y;
+        const dist = Math.hypot(dx, dy);
+        if(dist > 2){
+          const spd = 24;
+          d.vx += ((dx / dist) * spd - d.vx) * Math.min(1, dt * 3.2);
+          d.vy += ((dy / dist) * spd - d.vy) * Math.min(1, dt * 3.2);
+          d.x += d.vx * dt;
+          d.y += d.vy * dt;
+        }else{
+          d.vx *= Math.pow(0.15, dt);
+          d.vy *= Math.pow(0.15, dt);
+        }
+        d.dir = 1;
+      }else{
+        const tx = this.spectacle.diverX != null ? this.spectacle.diverX : 156;
+        const ty = this.spectacle.diverY != null ? this.spectacle.diverY : 104;
+        const dx = tx - d.x;
+        const dy = ty - d.y;
+        const dist = Math.hypot(dx, dy);
+        if(dist <= 2.5){
+          d.gazing = true;
+          d.vx *= Math.pow(0.15, dt);
+          d.vy *= Math.pow(0.15, dt);
+          d.beamDy += (-22 - d.beamDy) * Math.min(1, dt * 3);
+        }else{
+          d.gazing = false;
+          const spd = 16;
+          d.vx += ((dx / dist) * spd - d.vx) * Math.min(1, dt * 2.5);
+          d.vy += ((dy / dist) * spd - d.vy) * Math.min(1, dt * 2.5);
+          d.x += d.vx * dt;
+          d.y += d.vy * dt;
+          if(Math.abs(d.vx) > 1.2) d.dir = d.vx >= 0 ? 1 : -1;
+        }
+      }
+    }else if(isLetterboxSpec && spPhase !== 'idle'){
       const tx = this.spectacle.diverX != null ? this.spectacle.diverX : 232;
       const ty = this.spectacle.diverY != null ? this.spectacle.diverY : 86;
       const dx = tx - d.x;
@@ -3952,6 +4897,7 @@ class OceanEngine {
       }
       return;
     }
+    if(sp.type === 'humpback_breach' && (sp.phase === 'omen' || sp.phase === 'bar_in')) this.drawHumpbackOmenShadow(ctx, pal);
     if(sp.phase !== 'omen') return;
     if(sp.type === 'manta_storm'){
       const frames = SPECIES_SPRITES.manta.far;
@@ -3959,7 +4905,7 @@ class OceanEngine {
         const fr = frames[Math.floor(this.time * 2 + s.phase) % frames.length];
         drawSprite(ctx, fr, null, s.x, s.y, sp.dir < 0, pal.specFarSil);
       }
-    }else if(sp.type === 'whale_pod'){
+    }else if(sp.type === 'whale_pod' || sp.type === 'humpback_breach'){
       ctx.fillStyle = pal.omenGlow;
       for(const rp of sp.omenRipples){
         const pts = 24;
@@ -3970,10 +4916,233 @@ class OceanEngine {
       }
       const sh = Math.floor(this.time * 12);
       ctx.fillStyle = pal.foamHi;
-      for(let x = 24; x < 220; x += 6){
+      for(let x = 24; x < 248; x += 6){
         const y = 7 + ((x + sh) % 7);
         ctx.fillRect(x, y, 3, 1);
       }
+    }
+  }
+
+  drawHumpbackOmenShadow(ctx, pal){
+    const sp = this.spectacle;
+    const t = sp.phase === 'omen' ? sp.timer : SPECTACLE_DUR.omen + sp.timer;
+    const alpha = humpbackOmenAlpha(t);
+    if(alpha <= 0.01) return;
+    const ox = Math.round((sp.dir > 0 ? 112 : 124) + sp.dir * 8 * t);
+    const oy = Math.round(86 - 14 * t);
+    const frames = SPECIES_SPRITES.humpback.mid;
+    const frame = frames[Math.floor(this.time * 3.34) % frames.length];
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    drawSprite(ctx, frame, CREATURE_PALETTES.humpback, ox, oy, sp.dir < 0);
+    ctx.restore();
+  }
+
+  drawAscentWorld(ctx, pal, prog){
+    const bands = pal.water;
+    const bandH = Math.ceil(LOGICAL_H / bands.length);
+    for(let i = 0; i < bands.length; i++){
+      const idx = Math.max(0, i - Math.floor(prog * 2));
+      ctx.fillStyle = bands[idx];
+      ctx.fillRect(0, i * bandH, LOGICAL_W, bandH + 1);
+    }
+    this.drawLightShafts(ctx, pal);
+    const surfTop = Math.round(LETTERBOX_H - 12 + prog * 18);
+    ctx.fillStyle = pal.surfaceMid;
+    ctx.fillRect(0, surfTop, LOGICAL_W, 8);
+    const sh = Math.floor(this.time * 11);
+    ctx.fillStyle = pal.surfaceHi;
+    for(let x = 0; x < LOGICAL_W; x += 6){
+      const wy = Math.round(Math.sin((x + sh) * 0.11) * 2);
+      ctx.fillRect(x, surfTop + 2 + wy, 5, 2);
+    }
+    const d = this.diver;
+    const uFrame = Math.floor(this.time * 5.2) % DIVER_UP_FRAMES.length;
+    drawSprite(ctx, DIVER_UP_FRAMES[uFrame], pal.diver, Math.round(d.x), Math.round(d.y), false);
+    this.drawBubbles(ctx, pal);
+
+    if(prog > 0.48){
+      const g = easeInOutCubic((prog - 0.48) / 0.52);
+      ctx.save();
+      ctx.fillStyle = this.theme === 'light' ? '#f8fdff' : '#dff4ff';
+      ctx.globalAlpha = g * 0.94;
+      ctx.fillRect(0, LETTERBOX_H, LOGICAL_W, LOGICAL_H - LETTERBOX_H * 2);
+      ctx.globalAlpha = Math.min(1, g * 1.15);
+      ctx.fillRect(0, LETTERBOX_H, LOGICAL_W, Math.round((LOGICAL_H - LETTERBOX_H * 2) * (0.35 + g * 0.65)));
+      ctx.restore();
+    }
+  }
+
+  drawBreachWorld(ctx, pal, mode, val){
+    const br = this.spectacle.breach || this.initBreachState();
+    const seaY = br.seaY;
+    const isLight = this.theme === 'light';
+
+    if(isLight){
+      const sky = ['#7ebcd6', '#9dd0e4', '#bfe3ee', '#dcf2f6', '#eef9fa'];
+      const sh = Math.ceil(seaY / sky.length);
+      for(let i = 0; i < sky.length; i++){
+        ctx.fillStyle = sky[i];
+        ctx.fillRect(0, i * sh, LOGICAL_W, sh + 1);
+      }
+      const cShift = (this.time * 2.5) % (LOGICAL_W + 60);
+      ctx.fillStyle = '#f6fcfd';
+      [[34, 24, 34, 6], [136, 18, 42, 7], [238, 30, 30, 5]].forEach(([cx, cy, cw, ch]) => {
+        const x = Math.round(((cx + cShift) % (LOGICAL_W + 60)) - 30);
+        ctx.fillRect(x, cy, cw, ch);
+        ctx.fillRect(x + 5, cy - 3, cw - 12, 3);
+      });
+    }else{
+      const sky = ['#091724', '#0e2235', '#153048', '#1d3f5b', '#28506d'];
+      const sh = Math.ceil(seaY / sky.length);
+      for(let i = 0; i < sky.length; i++){
+        ctx.fillStyle = sky[i];
+        ctx.fillRect(0, i * sh, LOGICAL_W, sh + 1);
+      }
+      for(const st of br.stars){
+        const tw = Math.sin(this.time * 2.6 + st.p) > 0.25;
+        ctx.fillStyle = tw ? '#eef8ff' : '#6c93b0';
+        ctx.fillRect(st.x, st.y, 1, 1);
+      }
+      const mx = br.dir > 0 ? 256 : 58;
+      ctx.fillStyle = 'rgba(214,242,255,0.14)';
+      ctx.fillRect(mx - 6, 18, 22, 22);
+      ctx.fillStyle = '#e8f6ff';
+      ctx.fillRect(mx, 22, 10, 10);
+      ctx.fillRect(mx + 2, 20, 6, 14);
+      ctx.fillRect(mx - 2, 24, 14, 6);
+    }
+
+    const seaBands = isLight
+      ? ['#4784a1', '#38728f', '#2d617d', '#23516b', '#1b4259']
+      : ['#1b435a', '#15364a', '#102b3c', '#0c2130', '#081724'];
+    const seaH = LOGICAL_H - seaY;
+    const sbH = Math.ceil(seaH / seaBands.length);
+    for(let i = 0; i < seaBands.length; i++){
+      ctx.fillStyle = seaBands[i];
+      ctx.fillRect(0, seaY + i * sbH, LOGICAL_W, sbH + 1);
+    }
+    ctx.fillStyle = isLight ? '#d5eef5' : '#4a7f99';
+    ctx.fillRect(0, seaY, LOGICAL_W, 1);
+    const waveShift = Math.floor(this.time * 9);
+    ctx.fillStyle = isLight ? '#bce3ed' : '#32637c';
+    for(let r = 0; r < 5; r++){
+      const wy = seaY + 5 + r * 11;
+      for(let x = ((r * 19 + waveShift) % 32) - 16; x < LOGICAL_W; x += 32){
+        ctx.fillRect(x, wy, 10 + (r % 2) * 4, 1);
+      }
+    }
+    if(!isLight){
+      const mx = br.dir > 0 ? 256 : 58;
+      ctx.fillStyle = 'rgba(218,244,255,0.22)';
+      for(let r = 0; r < 8; r++){
+        const sw = Math.max(4, 18 - r);
+        const sx = mx + 5 - Math.floor(sw / 2) + Math.round(Math.sin(this.time * 3 + r) * 2);
+        ctx.fillRect(sx, seaY + 3 + r * 7, sw, 1);
+      }
+    }
+
+    if(mode === 'active'){
+      const tl = this.breachTimelineAt(val);
+      const sm = HUMPBACK_BREACH_CFG.scale;
+      const foamHi = isLight ? '#eef6fa' : '#cdebf5';
+      const foamMid = isLight ? '#b2c5d2' : '#6fa4bc';
+      const launchX = br.launchX != null ? br.launchX : Math.round(br.bx - br.dir * 16);
+
+      if(tl.boil > 0){
+        const bw = Math.round((16 + tl.boil * 28) * Math.min(2.0, 0.7 + sm * 0.45));
+        ctx.fillStyle = foamMid;
+        ctx.fillRect(launchX - Math.floor(bw / 2), seaY - 1, bw, 3);
+        ctx.fillStyle = foamHi;
+        ctx.fillRect(launchX - Math.floor(bw * 0.35), seaY - 2, Math.round(bw * 0.7), 2);
+      }
+
+      if(tl.whaleVisible){
+        const mat = HUMPBACK_BREACH_FRAMES[tl.frameIdx];
+        const wx = Math.round(br.bx - tl.effW / 2 + br.dir * tl.wxShift);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, LOGICAL_W, seaY);
+        ctx.clip();
+        drawSprite(ctx, mat, CREATURE_PALETTES.humpback, wx, tl.wy, br.dir < 0);
+        ctx.restore();
+        drawBreachWaterlineFoam(ctx, mat, wx, tl.wy, br.dir < 0, seaY, foamHi, foamMid);
+      }
+
+      if(tl.splashActive){
+        const impT = tl.impT;
+        if(tl.splashPeakH > 1){
+          for(const col of br.cols){
+            const jitter = Math.round(Math.sin(this.time * 15 + col.phase) * 2);
+            const ch = Math.max(0, Math.min(seaY - 4, Math.round(tl.splashPeakH * col.hScale) + jitter));
+            if(ch <= 0) continue;
+            const cw = Math.max(4, Math.round(col.w * Math.min(1.8, 0.75 + sm * 0.35)));
+            const cx = Math.max(0, Math.min(LOGICAL_W - cw, Math.round(br.impactX + col.dx * tl.wMul - cw / 2)));
+            ctx.fillStyle = foamMid;
+            ctx.fillRect(cx, seaY - ch, cw, ch + 1);
+            ctx.fillStyle = foamHi;
+            ctx.fillRect(cx + 1, seaY - ch - 1, Math.max(2, cw - 2), Math.max(2, Math.round(ch * 0.74)));
+            if(ch > 14 && seaY - ch - 3 >= 0) ctx.fillRect(cx + 2, seaY - ch - 3, 2, 1);
+          }
+        }
+        if(impT < 3.0){
+          for(const dr of br.drops){
+            const dtDrop = impT - dr.delay;
+            if(dtDrop <= 0) continue;
+            const px = Math.round(br.impactX + dr.dx0 * tl.wMul + dr.vx * tl.wMul * 0.85 * dtDrop);
+            const py = Math.round(seaY - 2 + dr.vy0 * tl.hMul * 0.88 * dtDrop + 44 * tl.hMul * 0.82 * dtDrop * dtDrop);
+            if(py >= 0 && py <= seaY + 2 && px >= 0 && px < LOGICAL_W){
+              ctx.fillStyle = dr.hi ? foamHi : foamMid;
+              ctx.fillRect(px, py, dr.size, dr.size);
+            }
+          }
+        }
+        const ringFade = Math.max(0, 1 - impT / 3.15);
+        if(ringFade > 0.05){
+          const eo = 1 - Math.pow(1 - Math.min(1, impT / 2.2), 3);
+          const rw = Math.min(LOGICAL_W - 4, Math.round((64 + eo * 68) * tl.wMul));
+          const rx = Math.max(2, Math.min(LOGICAL_W - rw - 2, Math.round(br.impactX - rw / 2)));
+          ctx.fillStyle = foamMid;
+          ctx.fillRect(rx, seaY, rw, 3);
+          const rw2 = Math.round(rw * 0.80);
+          ctx.fillStyle = foamHi;
+          ctx.fillRect(Math.max(4, Math.min(LOGICAL_W - rw2 - 4, Math.round(br.impactX - rw2 / 2))), seaY - 1, rw2, 2);
+        }
+      }
+    }
+
+    const dFlip = br.dir < 0;
+    if(mode === 'dive'){
+      const du = Math.max(0, Math.min(1, val));
+      if(du < 0.98){
+        const diveY = Math.round(seaY - 3 + easeInOutCubic(du) * 18);
+        const df = Math.floor(this.time * 6) % DIVER_DIVE_FRAMES.length;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, LOGICAL_W, seaY + 4);
+        ctx.clip();
+        drawSprite(ctx, DIVER_DIVE_FRAMES[df], pal.diver, br.diverSurfX + 2, diveY, false);
+        ctx.restore();
+        ctx.fillStyle = isLight ? '#f7feff' : '#cceef7';
+        for(let i = 0; i < 6; i++){
+          const bx = br.diverSurfX + 2 + ((i * 3) % 11);
+          const by = seaY + 1 - Math.round(Math.sin(du * Math.PI) * (3 + (i % 3) * 2));
+          ctx.fillRect(bx, by, 1, 1);
+        }
+      }
+    }else{
+      const emerge = mode === 'surface' ? easeInOutCubic(Math.min(1, val / 0.55)) : 1;
+      const bob = Math.round(Math.sin(this.time * 2.8) * 1.2);
+      const dy = Math.round(seaY + 8 - emerge * 10) + bob;
+      const sf = Math.floor(this.time * 2.5) % DIVER_SURFACE_FRAMES.length;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, LOGICAL_W, seaY + 7);
+      ctx.clip();
+      drawSprite(ctx, DIVER_SURFACE_FRAMES[sf], pal.diver, br.diverSurfX, dy, dFlip);
+      ctx.restore();
+      ctx.fillStyle = isLight ? '#eaf8fb' : '#8fd0e0';
+      ctx.fillRect(br.diverSurfX - 2, seaY + 6, 18, 1);
     }
   }
 
@@ -4137,7 +5306,8 @@ class OceanEngine {
     }
 
     if(sp.phase === 'active'){
-      this.drawSpectacleWorld(ctx, pal);
+      if(sp.type === 'humpback_breach') this.drawBreachWorld(ctx, pal, 'active', sp.breach ? sp.breach.animT : sp.timer);
+      else this.drawSpectacleWorld(ctx, pal);
       return;
     }
 
@@ -4153,20 +5323,52 @@ class OceanEngine {
     const e = easeInOutCubic(rawT);
 
     if(sp.phase === 'bar_in'){
-      const specAlpha = Math.max(0, Math.min(1, (rawT - 0.35) / 0.60));
       this.drawSideWorld(ctx, pal, true);
-      if(specAlpha > 0.01){
-        this.drawSpectacleWorld(this.specCtx, pal, { foamAlpha: 0, parScale: 0, hideDiver: true });
-        ctx.save();
-        ctx.globalAlpha = specAlpha;
-        ctx.drawImage(this.specCanvas, 0, 0);
-        ctx.restore();
+      if(sp.type !== 'humpback_breach'){
+        const specAlpha = Math.max(0, Math.min(1, (rawT - 0.35) / 0.60));
+        if(specAlpha > 0.01){
+          this.drawSpectacleWorld(this.specCtx, pal, { foamAlpha: 0, parScale: 0, hideDiver: true });
+          ctx.save();
+          ctx.globalAlpha = specAlpha;
+          ctx.drawImage(this.specCanvas, 0, 0);
+          ctx.restore();
+        }
       }
       this.drawMidCreatures(ctx, pal);
       this.drawDiver(ctx, pal);
       this.drawMidSchool(ctx, 1);
       this.drawNearCreatures(ctx, pal);
       drawBars(LETTERBOX_H * e);
+      return;
+    }
+
+    if(sp.phase === 'breach_climb'){
+      this.drawSideWorld(ctx, pal, true);
+      const cd = this.diver;
+      const cFrame = Math.floor(this.time * 5.2) % DIVER_UP_FRAMES.length;
+      drawSprite(ctx, DIVER_UP_FRAMES[cFrame], pal.diver, Math.round(cd.x), Math.round(cd.y), false);
+      drawBars(LETTERBOX_H);
+      return;
+    }
+
+    if(sp.phase === 'breach_ascent'){
+      this.drawAscentWorld(ctx, pal, rawT);
+      drawBars(LETTERBOX_H);
+      return;
+    }
+
+    if(sp.phase === 'breach_surface'){
+      this.drawBreachWorld(ctx, pal, 'surface', rawT);
+      const glareFade = Math.max(0, 1 - easeInOutCubic(Math.min(1, rawT / 0.45)));
+      if(glareFade > 0.01){
+        ctx.save();
+        ctx.fillStyle = this.theme === 'light' ? '#f8fdff' : '#dff4ff';
+        ctx.globalAlpha = glareFade * 0.94;
+        ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+        ctx.restore();
+      }
+      const barOpen = easeInOutCubic(Math.max(0, (rawT - 0.25) / 0.75));
+      drawBars(LETTERBOX_H * (1 - barOpen));
       return;
     }
 
@@ -4183,8 +5385,23 @@ class OceanEngine {
     }
 
     if(sp.phase === 'outro_bar_in'){
-      this.drawSpectacleWorld(ctx, pal, { foamAlpha: 1 - e, parScale: 1 - e });
+      if(sp.type === 'humpback_breach') this.drawBreachWorld(ctx, pal, 'calm', rawT);
+      else this.drawSpectacleWorld(ctx, pal, { foamAlpha: 1 - e, parScale: 1 - e });
       drawBars(LETTERBOX_H * e);
+      return;
+    }
+
+    if(sp.phase === 'breach_dive'){
+      this.drawBreachWorld(ctx, pal, 'dive', Math.min(1, rawT / 0.52));
+      if(rawT > 0.42){
+        const underA = easeInOutCubic((rawT - 0.42) / 0.58);
+        this.drawSideWorld(this.specCtx, pal, true);
+        ctx.save();
+        ctx.globalAlpha = underA;
+        ctx.drawImage(this.specCanvas, 0, 0);
+        ctx.restore();
+      }
+      drawBars(LETTERBOX_H);
       return;
     }
 
@@ -4423,7 +5640,7 @@ const APP = {
   mode: 'real',
   realMetrics: null,
   realError: null,
-  ledger: createEmptyLedger(),
+  ledger: OceanLedgerStore.load(false).ledger,
   simExhibit: null,
   simTickets: 10,
   simSpecQuota: 3,
@@ -4533,10 +5750,17 @@ function renderDex(m){
   const shown = APP.dexTab === 'all' ? entries : entries.filter(e => e.group === APP.dexTab);
   const permCnt = entries.filter(e => e.summonable && e.permUnlocked).length;
   const exCnt = Array.isArray(m.exhibit) ? m.exhibit.length : 0;
+  const exLimit = Math.max(EXHIBIT_BASE_LIMIT, Number(m.exhibitLimit) || exhibitLimitOf(m.completedPapers));
+  const completedPapers = Math.max(0, Number(m.completedPapers) || 0);
+  const nextTier = EXHIBIT_TIERS.find(t => completedPapers < t.papers);
+  const tierHint = nextTier
+    ? ('已完成 ' + completedPapers + ' 份考卷，滿 ' + nextTier.papers + ' 份可擴充至 ' + nextTier.limit + ' 種')
+    : ('已完成 ' + completedPapers + ' 份考卷，已達最高 ' + exLimit + ' 種');
+  const guestHint = permCnt > exLimit ? ('；展示外已解鎖物種同時最多隨機客串 ' + MAX_OVERFLOW_GUESTS + ' 種') : '';
   const tickets = Math.max(0, Number(m.tickets) || 0);
-  $('#dex-summary').textContent = '海域圖鑑（共 ' + entries.length + ' 種・已永久解鎖 ' + permCnt + '/15 種・展示 ' + exCnt + '/' + MAX_EXHIBIT + '・召喚券 ' + tickets + ' 張）';
+  $('#dex-summary').textContent = '海域圖鑑（共 ' + entries.length + ' 種・已永久解鎖 ' + permCnt + '/' + SPECIES_CATALOG.length + ' 種・展示 ' + exCnt + '/' + exLimit + '・召喚券 ' + tickets + ' 張）';
   $('#dex-meta').innerHTML =
-    '<span>已永久解鎖物種可入選展示台（<b>' + exCnt + '/' + MAX_EXHIBIT + '</b>）並無限免費召喚；未解鎖物種可花 <b>1 券</b>召喚中景顯色游入一次（目前 <b>' + tickets + '</b> 張）</span>' +
+    '<span>已永久解鎖物種可入選展示台（<b>' + exCnt + '/' + exLimit + '</b>，' + tierHint + guestHint + '）並無限免費召喚；未解鎖物種可花 <b>1 券</b>召喚中景顯色游入一次（目前 <b>' + tickets + '</b> 張）</span>' +
     '<button data-exhibit-reset>恢復預設展示</button>';
   $('#dex-tabs').innerHTML = DEX_TABS.map(t =>
     '<button data-dex-tab="' + t.id + '" class="' + (APP.dexTab === t.id ? 'on' : '') + '">' + t.label + '</button>'
@@ -4673,14 +5897,15 @@ function toggleExhibit(id){
     flashInteractMsg('「' + sp.name + '」尚未永久解鎖，達標後才開放入選展示台');
     return;
   }
+  const exLimit = Math.max(EXHIBIT_BASE_LIMIT, Number(m.exhibitLimit) || exhibitLimitOf(m.completedPapers));
   const cur = Array.isArray(m.exhibit) ? [...m.exhibit] : [];
   let next, msg;
   if(cur.includes(id)){
     next = cur.filter(x => x !== id);
     msg = '已將「' + sp.name + '」暫時換下展示（圖鑑紀錄仍永久保留）';
   }else{
-    if(cur.length >= MAX_EXHIBIT){
-      flashInteractMsg('同時最多展示 ' + MAX_EXHIBIT + ' 種物種，請先換下其中一種再加入');
+    if(cur.length >= exLimit){
+      flashInteractMsg('目前同時最多展示 ' + exLimit + ' 種物種（完成更多考卷可擴充上限），請先換下其中一種再加入');
       return;
     }
     next = [...cur, id];
@@ -4692,7 +5917,7 @@ function toggleExhibit(id){
     APP.ledger.exhibit = next;
     const saveErr = OceanLedgerStore.save(APP.ledger);
     if(saveErr) showErr(saveErr);
-    if(APP.realMetrics) APP.realMetrics.exhibit = normalizeExhibit(next, APP.realMetrics.unlockedSpecies);
+    if(APP.realMetrics) APP.realMetrics.exhibit = normalizeExhibit(next, APP.realMetrics.unlockedSpecies, APP.realMetrics.exhibitLimit);
   }
   renderHud();
   flashInteractMsg(msg);
@@ -4705,7 +5930,7 @@ function resetExhibit(){
     APP.ledger.exhibit = null;
     const saveErr = OceanLedgerStore.save(APP.ledger);
     if(saveErr) showErr(saveErr);
-    if(APP.realMetrics) APP.realMetrics.exhibit = normalizeExhibit(null, APP.realMetrics.unlockedSpecies);
+    if(APP.realMetrics) APP.realMetrics.exhibit = normalizeExhibit(null, APP.realMetrics.unlockedSpecies, APP.realMetrics.exhibitLimit);
   }
   renderHud();
   flashInteractMsg('已恢復預設海域展示名單');
@@ -4798,7 +6023,7 @@ function usePearlMiracle(){
     flashInteractMsg('目前正有奇景進行中，請等這場結束再使用珍珠（珍珠已保留）');
     return false;
   }
-  const randSpec = Math.random() < 0.5 ? 'manta_storm' : 'whale_pod';
+  const randSpec = PEARL_SPECTACLE_POOL[Math.floor(Math.random() * PEARL_SPECTACLE_POOL.length)];
   if(!APP.engine.triggerPearlMiracle(randSpec)) return false;
 
   if(APP.mode === 'sim'){
@@ -4839,17 +6064,28 @@ function usePearlMiracle(){
   return true;
 }
 
+function setGiftMsg(text, isErr){
+  const el = $('#gift-msg');
+  if(el){
+    el.textContent = text || '';
+    el.style.color = isErr ? 'var(--danger)' : 'var(--ok)';
+    const bar = $('#gift-bar');
+    el.hidden = !text || (bar && bar.classList.contains('collapsed'));
+  }
+  if(text) flashInteractMsg(text);
+}
+
 function redeemGiftUI(){
   const input = $('#gift-input');
   if(!input) return;
   const code = input.value.trim();
   if(!code){
-    flashInteractMsg('請先輸入禮包序號');
+    setGiftMsg('請先輸入禮包序號', true);
     return;
   }
   if(APP.mode === 'sim'){
     const res = redeemGiftCode(code, createEmptyLedger());
-    if(!res.ok){ flashInteractMsg(res.error); return; }
+    if(!res.ok){ setGiftMsg(res.error, true); return; }
     APP.simTickets += res.tickets;
     APP.simSpecQuota += res.specQuota;
     if(res.clams > 0){
@@ -4868,12 +6104,12 @@ function redeemGiftUI(){
     if(res.tickets > 0) parts.push('召喚券 +' + res.tickets);
     if(res.specQuota > 0) parts.push('奇景額度 +' + res.specQuota);
     if(res.clams > 0) parts.push('巨硨磲蛤 +' + res.clams);
-    flashInteractMsg('模擬模式已兌換：' + parts.join('、') + '（未寫入真實帳本）');
+    setGiftMsg('模擬模式已兌換：' + parts.join('、') + '（未寫入真實帳本）', false);
     return;
   }
   const res = redeemGiftCode(code, APP.ledger);
   if(!res.ok){
-    flashInteractMsg(res.error);
+    setGiftMsg(res.error, true);
     return;
   }
   APP.ledger = res.ledger;
@@ -4890,14 +6126,24 @@ function redeemGiftUI(){
   if(res.tickets > 0) parts.push('召喚券 +' + res.tickets + ' 張');
   if(res.specQuota > 0) parts.push('奇景額度 +' + res.specQuota + ' 次');
   if(res.clams > 0) parts.push('巨硨磲蛤 +' + res.clams + ' 隻');
-  flashInteractMsg('禮包兌換成功！獲得 ' + parts.join('、'));
+  const warn = saveErr ? '（警告：本機儲存受限，重整後可能遺失）' : '';
+  setGiftMsg('禮包兌換成功！獲得 ' + parts.join('、') + warn, !!saveErr);
 }
 
 function currentMetrics(){
   if(APP.mode === 'sim'){
     return SimAdapter.build(+$('#s-total').value, +$('#s-mastered').value, +$('#s-reviewed').value, +$('#s-points').value, APP.simExhibit, APP.simTickets, APP.simSpecQuota, APP.simClam);
   }
-  return APP.realMetrics || SimAdapter.build(0, 0, 0, 0, null, 0, 0, APP.ledger.clam);
+  if(APP.realMetrics){
+    APP.realMetrics.tickets = APP.ledger.tickets;
+    APP.realMetrics.specQuota = APP.ledger.specQuota;
+    APP.realMetrics.clam = { ...APP.ledger.clam };
+    return APP.realMetrics;
+  }
+  const fallback = SimAdapter.build(0, 0, 0, 0, APP.ledger.exhibit, APP.ledger.tickets, APP.ledger.specQuota, APP.ledger.clam);
+  fallback.source = 'exam-review';
+  fallback.paperCount = 0;
+  return fallback;
 }
 
 function renderHud(){
@@ -5089,6 +6335,15 @@ function runSelfCheck(){
     !benthicExLock.includes('crab') && !benthicExLock.includes('nudibranch') &&
     benthicExOpen.includes('crab') && benthicExOpen.includes('nudibranch'));
 
+  const spHb = SPECIES_CATALOG.find(s => s.id === 'humpback');
+  const hbDexOk = !!spHb && GIANT_IDS.has('humpback') &&
+    ['cat', 'startLayer', 'midAt', 'nearAt', 'baseChance', 'wildFarChance', 'maxChance'].every(k => spHb[k] === spWhale[k]) &&
+    JSON.stringify(spHb.maxOnScreen) === JSON.stringify(spWhale.maxOnScreen) &&
+    JSON.stringify(spHb.speed) === JSON.stringify(spWhale.speed) &&
+    speciesStatus(spHb, SimAdapter.build(300, 186, 0, 0)).permUnlocked &&
+    !speciesStatus(spHb, zeroM).permUnlocked;
+  assert('大翅鯨已入圖鑑，解鎖門檻、出沒機率、畫面上限與冷卻比照藍鯨（大型生物）', hbDexOk);
+
   assert('梭魚群與遠景魚群收斂於上限（6..28 尾、1..4 股）',
     barracudaCountOf(0) === 6 && barracudaCountOf(5000) === 28 && farShoalCountOf(0) === 1 && farShoalCountOf(900) === 4);
 
@@ -5139,12 +6394,12 @@ function runSelfCheck(){
       bwStepMax = Math.max(bwStepMax, Math.abs(d1 - d0));
     }
   }
-  let wsBodyMin = 99, wsBodyMax = -99, wsCompMax = 0;
+  let wsBodyDyMax = 0, wsTailDyMax = 0, wsCompMax = 0;
   for(let t = 0; t < 2.6; t += 0.13){
     const wb = whaleSharkCol(0.55, t, 0, false);
     const wt = whaleSharkCol(0.95, t, 0, false);
-    if(wb.dy < wsBodyMin) wsBodyMin = wb.dy;
-    if(wb.dy > wsBodyMax) wsBodyMax = wb.dy;
+    wsBodyDyMax = Math.max(wsBodyDyMax, Math.abs(wb.dy));
+    wsTailDyMax = Math.max(wsTailDyMax, Math.abs(wt.dy));
     if(wt.compress > wsCompMax) wsCompMax = wt.compress;
   }
   const wsMid = SPECIES_SPRITES.whaleshark.mid[0];
@@ -5165,12 +6420,12 @@ function runSelfCheck(){
       eng0.spectacle.phase = prevPhase;
     }
   })();
-  assert('藍鯨加厚與收尖尾葉、豆腐鯊放大（>=3倍潛水員），且大型生物平穩無上下浮沉',
+  assert('藍鯨加厚與收尖尾葉、豆腐鯊放大（>=3倍潛水員、軀幹平穩僅擺尾），且大型生物無上下浮沉',
     flukeBad.length === 0 && bwMid[0].length >= diverW * 6 && torsoH >= 16 && bwHeadMax === 0 &&
     (bwTailMax - bwTailMin) >= 6 && bwStepMax <= 1 && flukeSeen.size === 5 && giantSteady &&
-    wsMid[0].length >= diverW * 3 && (wsBodyMax - wsBodyMin) >= 2 && wsCompMax > 0.25 &&
+    wsMid[0].length >= diverW * 3 && wsBodyDyMax === 0 && wsTailDyMax === 0 && wsCompMax > 0.25 &&
     podSurf && podSurf.sw === bwMid[0].length && podSurf.sh === bwMid.length,
-    'bwW=' + bwMid[0].length + ',wsW=' + wsMid[0].length + ',torsoH=' + torsoH + ',flukes=' + flukeSeen.size + ',wsBody=' + (wsBodyMax - wsBodyMin) + ',steady=' + giantSteady + ',flukeBad=' + flukeBad.slice(0, 2).join(';'));
+    'bwW=' + bwMid[0].length + ',wsW=' + wsMid[0].length + ',torsoH=' + torsoH + ',flukes=' + flukeSeen.size + ',wsDy=' + wsBodyDyMax + '/' + wsTailDyMax + ',wsComp=' + wsCompMax.toFixed(2) + ',steady=' + giantSteady + ',flukeBad=' + flukeBad.slice(0, 2).join(';'));
 
   const w0 = formationWeights(zeroM);
   const wMid = formationWeights(SimAdapter.build(300, 200, 0, 0));
@@ -5279,6 +6534,21 @@ function runSelfCheck(){
     }
   })();
   assert('三類泳姿分類正確且礁區魚具備懸停、徘徊與安全離場（不穿模海床）', reefSwimOk);
+
+  const spDumbo = SPECIES_CATALOG.find(s => s.id === 'dumbo');
+  const dumboMid = SPECIES_SPRITES.dumbo && SPECIES_SPRITES.dumbo.mid;
+  const dumboNear = SPECIES_SPRITES.dumbo && SPECIES_SPRITES.dumbo.near;
+  const dumboEyeCol = dumboMid ? dumboMid[0][3].indexOf('d') : -1;
+  const dumboOk = !!spDumbo && spDumbo.midAt === 32 &&
+    swimTypeOf(spDumbo, 'mid') === SWIM_TYPES.REEF &&
+    spDumbo.speed[1] <= 8 && spDumbo.animRate <= 2.6 &&
+    Array.isArray(dumboMid) && dumboMid.length === 4 && dumboMid[0].length === 7 && dumboMid[0][0].length === 8 &&
+    Array.isArray(dumboNear) && dumboNear.length === 4 &&
+    dumboEyeCol > 1 && dumboEyeCol < 6 &&
+    dumboMid[0][0] !== dumboMid[1][0] && dumboMid[1][2] !== dumboMid[2][2] &&
+    !speciesStatus(spDumbo, SimAdapter.build(60, 31, 0, 0)).permUnlocked &&
+    speciesStatus(spDumbo, SimAdapter.build(60, 32, 0, 0)).permUnlocked;
+  assert('小飛象章魚有效進度 32 解鎖、8×7 四拍耳鰭划水（眼睛內縮）且採緩慢礁區駐留徘徊', dumboOk);
 
   const specBad = [];
   for(const [k, frames] of Object.entries(SPECTACLE_SPRITES)){
@@ -5390,18 +6660,25 @@ function runSelfCheck(){
     const gIds = new Set(gList.map(c => c.spId));
     const gCnt = id => gList.filter(c => c.spId === id).length;
     const gGiants = gList.filter(c => GIANT_IDS.has(c.spId));
+    const gSmalls = gList.filter(c => !GIANT_IDS.has(c.spId) && c.spId !== 'crab' && c.spId !== 'nudibranch');
     const gBoundsOk = gGiants.every(c => c.y >= 16 && c.y + c.sh <= 116);
-    const gSmallCnt = gList.filter(c => !GIANT_IDS.has(c.spId) && c.spId !== 'crab' && c.spId !== 'nudibranch').length;
+    const avgSpd = arr => arr.reduce((s, c) => s + Math.abs(c.vx), 0) / Math.max(1, arr.length);
+    const gSpdDiffOk = avgSpd(gSmalls) > avgSpd(gGiants) + 4;
     const gRunA = gGiants.map(c => c.y + ',' + Math.round(c.x)).join('|');
     const gRunB = eng.initSpectacleCreatures('grand_migration').filter(c => GIANT_IDS.has(c.spId)).map(c => c.y + ',' + Math.round(c.x)).join('|');
     const g2 = eng.spectacle.phase === 'active' && gScoutKeep && SPECIES_CATALOG.every(s => gIds.has(s.id)) &&
       gCnt('bluewhale') === 3 && gCnt('whaleshark') === 3 && gCnt('manta') === 5 && gCnt('turtle') === 3 &&
-      gSmallCnt >= 30 && gBoundsOk && gRunA !== gRunB;
+      gSmalls.length >= 60 && gSpdDiffOk && gBoundsOk && gRunA !== gRunB;
     eng.updateSpectacle(SPECTACLE_DUR.active + 0.1);
     const gScoutExit = eng.spectacle.omenSils.length === 0;
     const g3 = eng.spectacle.phase === 'exiting' && gScoutExit;
-    eng.updateSpectacle(SPECTACLE_DUR.exiting_max + 0.1);
-    const g4 = eng.spectacle.phase === 'idle';
+    eng.updateSpectacle(1.0);
+    const gWaitGiant = eng.spectacle.phase === 'exiting';
+    let gExitSteps = 0;
+    for(; gExitSteps < 55 && eng.spectacle.phase === 'exiting'; gExitSteps++){
+      eng.updateSpectacle(1.0);
+    }
+    const g4 = gWaitGiant && eng.spectacle.phase === 'idle' && gExitSteps < 55;
     grandOk = g1 && g2 && g3 && g4;
   }finally{
     eng.spectacle = savedSp;
@@ -5469,17 +6746,22 @@ function runSelfCheck(){
   const gr5 = redeemGiftCode(gCodeC2, gr4.ledger);
   const grDup = redeemGiftCode(gCodeB, gr5.ledger);
   const grBad = redeemGiftCode(gCodeC.slice(0, -1) + (gCodeC.endsWith('0') ? '1' : '0'), gr5.ledger);
+  const uiDiag = [];
   const uiControlsOk = (() => {
-    const devP = $('#dev-panel'), giftBar = $('#gift-bar'), giftIn = $('#gift-input');
+    const devP = $('#dev-panel'), giftBar = $('#gift-bar'), giftIn = $('#gift-input'), closeBtn = $('#btn-gift-close');
     const idEl = $('#gen-id'), tEl = $('#gen-tickets'), sEl = $('#gen-spec'), cEl = $('#gen-clam'), outEl = $('#gen-out');
-    if(!devP || !giftBar || !giftIn || !idEl || !tEl || !sEl || !cEl || !outEl) return false;
+    if(!devP || !giftBar || !giftIn || !closeBtn || !idEl || !tEl || !sEl || !cEl || !outEl){
+      uiDiag.push('dom_missing');
+      return false;
+    }
     const prevId = idEl.value, prevT = tEl.value, prevS = sEl.value, prevC = cEl.value, prevOut = outEl.value;
     const wasCollapsed = giftBar.classList.contains('collapsed');
     try{
-      const initCollapsed = wasCollapsed && giftIn.hidden;
+      if(!wasCollapsed) closeBtn.click();
+      const collapsedOk = giftBar.classList.contains('collapsed') && giftIn.hidden;
       giftBar.click();
       const expandedOk = !giftBar.classList.contains('collapsed') && !giftIn.hidden;
-      $('#btn-gift-close').click();
+      closeBtn.click();
       const collapsedBackOk = giftBar.classList.contains('collapsed') && giftIn.hidden;
       idEl.value = 'UIGEN1';
       tEl.value = '4';
@@ -5487,16 +6769,39 @@ function runSelfCheck(){
       cEl.value = '1';
       $('#btn-gen-code').click();
       const rd = redeemGiftCode(outEl.value, createEmptyLedger());
-      return initCollapsed && expandedOk && collapsedBackOk && rd.ok && rd.tickets === 4 && rd.specQuota === 2 && rd.clams === 1;
+      const genOk = rd.ok && rd.tickets === 4 && rd.specQuota === 2 && rd.clams === 1;
+      if(!collapsedOk) uiDiag.push('collapse');
+      if(!expandedOk) uiDiag.push('expand');
+      if(!collapsedBackOk) uiDiag.push('collapseBack');
+      if(!genOk) uiDiag.push('gen=' + outEl.value);
+      return collapsedOk && expandedOk && collapsedBackOk && genOk;
     }finally{
       idEl.value = prevId; tEl.value = prevT; sEl.value = prevS; cEl.value = prevC; outEl.value = prevOut;
-      if(wasCollapsed && !giftBar.classList.contains('collapsed')) $('#btn-gift-close').click();
+      const nowCollapsed = giftBar.classList.contains('collapsed');
+      if(wasCollapsed && !nowCollapsed) closeBtn.click();
+      else if(!wasCollapsed && nowCollapsed) giftBar.click();
     }
   })();
-  assert('禮包序號可獨立發放券／奇景／巨硨磲蛤、具校驗防重複，且小按鈕入口與序號產生器正常',
+  const realFallbackOk = (() => {
+    const prevMode = APP.mode, prevRM = APP.realMetrics, prevL = APP.ledger;
+    try{
+      APP.mode = 'real';
+      APP.realMetrics = null;
+      const r = redeemGiftCode(makeGiftCode('FBTEST', 7, 3, 1), createEmptyLedger());
+      APP.ledger = r.ledger;
+      const m = currentMetrics();
+      return r.ok && m.tickets === 7 && m.specQuota === 3 && !!(m.clam && m.clam.active);
+    }finally{
+      APP.mode = prevMode;
+      APP.realMetrics = prevRM;
+      APP.ledger = prevL;
+    }
+  })();
+  assert('禮包序號可獨立發放券／奇景／巨硨磲蛤、具校驗防重複，真實模式與就地收合入口／產生器皆正常',
     gr1.ok && gr2.ok && gr3.ok && gr4.ok && gr5.ok &&
     gr5.ledger.tickets === 17 && gr5.ledger.specQuota === 6 &&
-    gr5.ledger.clam.active && gr5.ledger.clam.pending === 1 && !grDup.ok && !grBad.ok && uiControlsOk);
+    gr5.ledger.clam.active && gr5.ledger.clam.pending === 1 && !grDup.ok && !grBad.ok && uiControlsOk && realFallbackOk,
+    'ui=' + (uiDiag.join(',') || 'ok') + ',realFallback=' + realFallbackOk);
 
   const clamBad = [];
   for(const [k, mat] of Object.entries(CLAM_SPRITES)){
@@ -5533,7 +6838,9 @@ function runSelfCheck(){
     const isGrand1 = eng.spectacle.type === 'grand_migration';
     eng.updateSpectacle(SPECTACLE_DUR.grand_omen + 0.1);
     eng.updateSpectacle(SPECTACLE_DUR.active + 0.1);
-    eng.updateSpectacle(SPECTACLE_DUR.exiting_max + 0.1);
+    for(let s = 0; s < 55 && eng.spectacle.type === 'grand_migration'; s++){
+      eng.updateSpectacle(1.0);
+    }
     const chainedWhale = eng.spectacle.type === 'whale_pod' && eng.spectacle.phase === 'omen' && eng.pearlBloom;
     for(let s = 0; s < 20 && eng.spectacle.phase !== 'enter'; s++){
       eng.updateSchool(0.5);
@@ -5556,6 +6863,144 @@ function runSelfCheck(){
     eng.setMetrics(prevMetC);
   }
   assert('巨硨磲蛤開珍珠觸發滿級生態、全品種大遊行接隨機奇景連播，並於黑邊後無縫恢復原景', clamFlowOk, clamBad.slice(0, 3).join(';'));
+
+  const hbBad = [];
+  const checkHbMat = (name, mat, expW, expH, pal, minFill) => {
+    if(!Array.isArray(mat) || mat.length !== expH){ hbBad.push(name + '.h=' + (mat ? mat.length : 0)); return; }
+    let filled = 0, whites = 0;
+    mat.forEach((row, ri) => {
+      if(row.length !== expW) hbBad.push(name + '.r' + ri + ' len=' + row.length + '!=' + expW);
+      for(const ch of row){
+        if(ch === '.') continue;
+        filled++;
+        if(ch === 'w') whites++;
+        if(!pal[ch]) hbBad.push(name + ':' + ch);
+      }
+    });
+    if(filled < minFill || (pal === CREATURE_PALETTES.humpback && whites < 40)){
+      hbBad.push(name + '.sparse(' + filled + ',' + whites + ')');
+    }
+  };
+  checkHbMat('swim', HUMPBACK_SPRITES.swim, 84, 36, CREATURE_PALETTES.humpback, 220);
+  checkHbMat('launch', HUMPBACK_SPRITES.launch, 240, 216, CREATURE_PALETTES.humpback, 1200);
+  checkHbMat('twist', HUMPBACK_SPRITES.twist, 240, 216, CREATURE_PALETTES.humpback, 1200);
+  checkHbMat('apex', HUMPBACK_SPRITES.apex, 240, 216, CREATURE_PALETTES.humpback, 1200);
+  checkHbMat('slam', HUMPBACK_SPRITES.slam, 240, 216, CREATURE_PALETTES.humpback, 1200);
+  HUMPBACK_BREACH_FRAMES.forEach((f, i) => checkHbMat('bf' + i, f, 240, 216, CREATURE_PALETTES.humpback, 1200));
+  DIVER_UP_FRAMES.forEach((f, i) => checkHbMat('dup' + i, f, 9, 14, PALETTES.dark.diver, 30));
+  DIVER_SURFACE_FRAMES.forEach((f, i) => checkHbMat('dsurf' + i, f, 14, 8, PALETTES.dark.diver, 30));
+  DIVER_DIVE_FRAMES.forEach((f, i) => checkHbMat('ddive' + i, f, 9, 14, PALETTES.dark.diver, 30));
+  const hbPoseDistinct = HUMPBACK_BREACH_FRAMES.length === 16 && HUMPBACK_BREACH_BBOXES.length === 16 &&
+    !HUMPBACK_SPRITES.fluke &&
+    HUMPBACK_BREACH_FRAMES[0].join('') !== HUMPBACK_BREACH_FRAMES[10].join('') &&
+    HUMPBACK_BREACH_FRAMES[10].join('') !== HUMPBACK_BREACH_FRAMES[15].join('');
+  assert('大翅鯨 2.85x 全身 5 姿態（無直立巨尾）、16 幀 240×216 躍身與潛水員三姿態點陣完整',
+    Object.keys(HUMPBACK_SPRITES).length === 5 && hbPoseDistinct && hbBad.length === 0, hbBad.slice(0, 4).join(';'));
+
+  const hbTailBox = (() => {
+    let minX = 999, maxX = -1, minY = 999, maxY = -1;
+    HUMPBACK_SPRITES.swim.forEach((row, r) => {
+      for(let c = 68; c < row.length; c++){
+        if(row[c] === '.') continue;
+        if(c < minX) minX = c;
+        if(c > maxX) maxX = c;
+        if(r < minY) minY = r;
+        if(r > maxY) maxY = r;
+      }
+    });
+    return { w: maxX - minX + 1, h: maxY - minY + 1 };
+  })();
+  const hbSwimM = SPECIES_SPRITES.humpback.mid;
+  const hbHeadYs = [], hbTailYs = [], hbFlipXs = [];
+  for(const mat of hbSwimM){
+    let hSum = 0, hCnt = 0, tSum = 0, tCnt = 0, fSum = 0, fCnt = 0;
+    for(let r = 0; r < mat.length; r++){
+      const row = mat[r];
+      for(let c = 0; c < row.length; c++){
+        if(row[c] === '.') continue;
+        if(c >= 62){ hSum += r; hCnt++; }
+        if(c < 18){ tSum += r; tCnt++; }
+        if(r >= 20 && c >= 25 && c <= 65){ fSum += c; fCnt++; }
+      }
+    }
+    if(hCnt) hbHeadYs.push(hSum / hCnt);
+    if(tCnt) hbTailYs.push(tSum / tCnt);
+    if(fCnt) hbFlipXs.push(fSum / fCnt);
+  }
+  const spanOf = arr => arr.length ? (Math.max(...arr) - Math.min(...arr)) : 0;
+  const hbPeriod = hbSwimM.length / spHb.animRate;
+  assert('大翅鯨平游採水平尾鰭、12 幀慢速循環（週期對齊藍鯨），且頭穩、尾起伏與胸鰭擺動有效',
+    hbSwimM.length === 12 && SPECIES_SPRITES.humpback.far.length === 12 &&
+    hbTailBox.h <= 9 && hbTailBox.h < hbTailBox.w &&
+    hbPeriod >= 3.2 && hbPeriod <= 4.0 &&
+    spanOf(hbHeadYs) < 0.5 && spanOf(hbTailYs) >= 4.0 && spanOf(hbFlipXs) >= 2.0,
+    'tail=' + hbTailBox.w + 'x' + hbTailBox.h + ',period=' + hbPeriod.toFixed(2) + ',head=' + spanOf(hbHeadYs).toFixed(2) + ',tailY=' + spanOf(hbTailYs).toFixed(2) + ',flipX=' + spanOf(hbFlipXs).toFixed(2));
+
+  let breachFlowOk = false;
+  const prevSpB = JSON.parse(JSON.stringify(eng.spectacle)), prevCbB = eng.onSpectacleChange;
+  const prevSchB = eng.school.map(f => ({ ...f })), prevVisB = eng.visitors.slice(), prevDivB = { ...eng.diver };
+  try{
+    eng.onSpectacleChange = null;
+    eng.triggerSpectacle('humpback_breach');
+    const b1 = eng.spectacle.phase === 'omen';
+    for(let s = 0; s < 6 && eng.spectacle.phase === 'omen'; s++){ eng.updateSchool(0.5); eng.updateSpectacle(0.5); }
+    const b2 = eng.spectacle.phase === 'bar_in';
+    for(let s = 0; s < 12 && eng.spectacle.phase === 'bar_in'; s++){ eng.updateSchool(0.5); eng.updateSpectacle(0.5); }
+    const b3 = eng.spectacle.phase === 'breach_climb';
+    let climbHidden = false;
+    for(let s = 0; s < 60 && eng.spectacle.phase === 'breach_climb'; s++){
+      eng.update(0.05);
+      if(eng.spectacle.phase === 'breach_climb' && eng.spectacle.timer >= SPECTACLE_DUR.breach_climb - 0.1){
+        climbHidden = eng.diver.y + DIVER_UP_FRAMES[0].length <= LETTERBOX_H;
+      }
+    }
+    const b3b = eng.spectacle.phase === 'breach_ascent';
+    const omenFadeOk = humpbackOmenAlpha(0) === 0 && humpbackOmenAlpha(SPECTACLE_DUR.omen - 0.01) > 0.2 &&
+      Math.abs(humpbackOmenAlpha(SPECTACLE_DUR.omen + 0.01) - humpbackOmenAlpha(SPECTACLE_DUR.omen - 0.01)) < 0.02 &&
+      humpbackOmenAlpha(3.4) < 1e-9;
+    eng.updateSpectacle(SPECTACLE_DUR.breach_ascent + 0.1);
+    const b4 = eng.spectacle.phase === 'breach_surface';
+    eng.updateSpectacle(SPECTACLE_DUR.breach_surface + 0.1);
+    const b5 = eng.spectacle.phase === 'active';
+    eng.updateSpectacle(HUMPBACK_BREACH_CFG.introHold - 0.1);
+    const holdKept = eng.spectacle.breach.animT === 0;
+    eng.updateSpectacle(0.3);
+    const holdReleased = eng.spectacle.breach.animT > 0;
+    const settleOk = Math.abs(HUMPBACK_BREACH_CFG.animDur - HUMPBACK_BREACH_CFG.splashEndT - HUMPBACK_BREACH_CFG.settleHold) < 1e-9;
+    const spdCurveOk = Math.abs(humpbackSpeedAt(0.5) - 0.6) < 1e-6 &&
+      humpbackSpeedAt(1.85) < 0.52 &&
+      Math.abs(humpbackSpeedAt(2.33) - 1.0) < 1e-6 &&
+      Math.abs(humpbackSpeedAt(3.50) - 1.0) < 1e-6;
+    const tlErupt = eng.breachTimelineAt(0.95);
+    const tlApex = eng.breachTimelineAt(2.15);
+    const tlPlunge = eng.breachTimelineAt(3.45);
+    const tlSplash = eng.breachTimelineAt(4.05);
+    const tlCalm = eng.breachTimelineAt(6.60);
+    const apexVisH = tlApex.seaY - (tlApex.wy + tlApex.apexMinY);
+    const emerge55Ok = tlApex.whaleVisible && Math.abs(apexVisH / Math.max(1, tlApex.apexBoxH) - 0.55) <= 0.03;
+    const tlOk = spdCurveOk && tlErupt.whaleVisible && tlErupt.frameIdx <= 3 && emerge55Ok &&
+      tlPlunge.whaleVisible && tlPlunge.plunging && tlPlunge.frameIdx === 15 &&
+      !tlSplash.whaleVisible && tlSplash.splashActive && tlSplash.splashPeakH > 60 &&
+      !tlCalm.whaleVisible && !tlCalm.splashActive;
+    eng.updateSpectacle(SPECTACLE_DUR.breach_active + 0.2);
+    const b6 = eng.spectacle.phase === 'outro_bar_in';
+    eng.updateSpectacle(1.6);
+    const b7 = eng.spectacle.phase === 'breach_dive';
+    eng.updateSpectacle(SPECTACLE_DUR.breach_dive + 0.1);
+    const b8 = eng.spectacle.phase === 'outro_fish' && eng.diver.y < LETTERBOX_H;
+    eng.updateSpectacle(SPECTACLE_DUR.outro_fish + 0.1);
+    const b9 = eng.spectacle.phase === 'outro_bar_out';
+    eng.updateSpectacle(SPECTACLE_DUR.bar_out + 0.1);
+    const b10 = eng.spectacle.phase === 'idle';
+    breachFlowOk = b1 && b2 && b3 && climbHidden && b3b && omenFadeOk && b4 && b5 && holdKept && holdReleased && settleOk && tlOk && b6 && b7 && b8 && b9 && b10;
+  }finally{
+    eng.spectacle = prevSpB;
+    eng.onSpectacleChange = prevCbB;
+    eng.school = prevSchB;
+    eng.visitors = prevVisB;
+    Object.assign(eng.diver, prevDivB);
+  }
+  assert('大翅鯨躍身擊浪完整分鏡（2.85x／55%出水／0.6x＋30%滯空慢動作→2.33s回1.0x原速→鎖定側拱直墜＋巨型水花）正確', breachFlowOk);
 
   const dSnap = ExamReviewAdapter.extractSnapshot({
     subjs: ['國'],
@@ -5648,12 +7093,98 @@ function runSelfCheck(){
     zr1.newlyUnlockedZones[0].id === 'coral' && zr1.primaryFeedback && zr1.primaryFeedback.tag === '新區域開放' &&
     zr2.newlyUnlockedZones.length === 0 && zr2.events.length === 0);
 
-  const exAll = normalizeExhibit(SPECIES_CATALOG.map(s => s.id), highM.unlockedSpecies);
-  const exZero = normalizeExhibit(['bluewhale', 'clownfish', 'butterfly'], zeroM.unlockedSpecies);
-  const exCustom = normalizeExhibit(['clownfish'], highM.unlockedSpecies);
-  assert('展示名單受上限 7 保護、排除遠景未解鎖物種且可自由換下不影響圖鑑解鎖',
-    exAll.length === MAX_EXHIBIT && !exZero.includes('bluewhale') && exZero.includes('clownfish') &&
+  const exTierOk = exhibitLimitOf(0) === 7 && exhibitLimitOf(4) === 7 &&
+    exhibitLimitOf(5) === 9 && exhibitLimitOf(9) === 9 &&
+    exhibitLimitOf(10) === 11 && exhibitLimitOf(16) === 11 &&
+    exhibitLimitOf(17) === 13 && exhibitLimitOf(24) === 13 &&
+    exhibitLimitOf(25) === 15 && exhibitLimitOf(40) === 15;
+  const exAll7 = normalizeExhibit(SPECIES_CATALOG.map(s => s.id), highM.unlockedSpecies, 7);
+  const exAll15 = normalizeExhibit(SPECIES_CATALOG.map(s => s.id), highM.unlockedSpecies, 15);
+  const exZero = normalizeExhibit(['bluewhale', 'clownfish', 'butterfly'], zeroM.unlockedSpecies, 7);
+  const exCustom = normalizeExhibit(['clownfish'], highM.unlockedSpecies, 15);
+  assert('展示上限依完成考卷分四檔擴充（7→9→11→13→15），排除未解鎖物種且手動換下不影響解鎖',
+    exTierOk && exAll7.length === 7 && exAll15.length === 15 && highM.exhibitLimit === 15 &&
+    !exZero.includes('bluewhale') && exZero.includes('clownfish') &&
     exCustom.length === 1 && highM.unlockedSpecies.bluewhale.stage === 'mid');
+
+  const pearlPoolOk = (() => {
+    const prevSpP = JSON.parse(JSON.stringify(eng.spectacle)), prevCbP = eng.onSpectacleChange, prevBlP = eng.pearlBloom;
+    try{
+      eng.onSpectacleChange = null;
+      eng.spectacle.phase = 'idle';
+      eng.spectacle.type = null;
+      eng.spectacle.queue = [];
+      const started = eng.triggerPearlMiracle('humpback_breach');
+      const queued = eng.spectacle.queue[0];
+      return started && PEARL_SPECTACLE_POOL.length === 2 &&
+        PEARL_SPECTACLE_POOL.includes('manta_storm') && PEARL_SPECTACLE_POOL.includes('whale_pod') &&
+        !PEARL_SPECTACLE_POOL.includes('humpback_breach') && PEARL_SPECTACLE_POOL.includes(queued);
+    }finally{
+      eng.pearlBloom = prevBlP;
+      eng.spectacle = prevSpP;
+      eng.onSpectacleChange = prevCbP;
+      eng.refreshEcology();
+    }
+  })();
+  assert('珍珠附帶奇景僅限鬼蝠魟風暴與藍鯨群伴游二選一，不包含大翅鯨', pearlPoolOk);
+
+  const guestFlowOk = (() => {
+    const spClown = SPECIES_CATALOG.find(s => s.id === 'clownfish');
+    const stClownHigh = speciesStatus(spClown, highM);
+    const noGuestSpecs = wildSpawnSpecs(spClown, stClownHigh, false, false);
+    const yesGuestSpecs = wildSpawnSpecs(spClown, stClownHigh, false, true);
+    const guestRateOk = noGuestSpecs.length === 0 &&
+      (yesGuestSpecs.find(x => x.layer === 'mid') || {}).chance === Number((spClown.maxChance * 0.5).toFixed(4));
+
+    const prevRand = Math.random, prevMet = eng.metrics, prevVis = eng.visitors.slice();
+    const prevAcc = eng.spawnAcc, prevPh = eng.spectacle.phase, prevCd = eng.giantCooldowns;
+    try{
+      Math.random = () => 0.0001;
+      eng.spectacle.phase = 'idle';
+      eng.giantCooldowns = Object.create(null);
+
+      const noOverflowM = SimAdapter.build(0, 0, 0, 0, []);
+      eng.metrics = noOverflowM;
+      eng.visitors = [];
+      eng.spawnAcc = SPAWN_CHECK_SEC;
+      eng.updateCreatures(0.01);
+      const noOverflowOk = eng.visitors.every(v => v.id !== 'clownfish' && v.id !== 'butterfly');
+
+      const tailEx = SPECIES_CATALOG.slice(-7).map(s => s.id);
+      const tailSet = new Set(tailEx);
+      const ovM = SimAdapter.build(0, 260, 200, 20, tailEx);
+      eng.metrics = ovM;
+      eng.visitors = [];
+      let maxGuestKinds = 0;
+      const guestKinds = () => new Set(eng.visitors.filter(v => v.layer !== 'far' && !tailSet.has(v.id)).map(v => v.id));
+      for(let k = 0; k < 10; k++){
+        eng.spawnAcc = SPAWN_CHECK_SEC;
+        eng.updateCreatures(0.01);
+        const sz = guestKinds().size;
+        if(sz > maxGuestKinds) maxGuestKinds = sz;
+      }
+      const firstSet = guestKinds();
+      const dropId = [...firstSet][0];
+      eng.visitors = eng.visitors.filter(v => v.id !== dropId);
+      let afterDropMax = 0;
+      for(let k = 0; k < 4; k++){
+        eng.spawnAcc = SPAWN_CHECK_SEC;
+        eng.updateCreatures(0.01);
+        const sz = guestKinds().size;
+        if(sz > afterDropMax) afterDropMax = sz;
+      }
+      const refillOk = guestKinds().size === MAX_OVERFLOW_GUESTS && afterDropMax <= MAX_OVERFLOW_GUESTS;
+      return guestRateOk && noOverflowOk && maxGuestKinds === MAX_OVERFLOW_GUESTS && refillOk;
+    }finally{
+      Math.random = prevRand;
+      eng.metrics = prevMet;
+      eng.visitors = prevVis;
+      eng.spawnAcc = prevAcc;
+      eng.spectacle.phase = prevPh;
+      eng.giantCooldowns = prevCd;
+    }
+  })();
+  assert('超額已解鎖物種以 0.5x 機率隨機客串、同時上限 3 種且離場後可遞補（未超額時不觸發）', guestFlowOk);
 
   const fq4 = Array.from({ length: 4 }, (_, i) => ({ no: i + 1, st: 'x' }));
   const fq4o = Array.from({ length: 4 }, (_, i) => ({ no: i + 1, qid: 'exam:fp1:q' + (i + 1), st: 'o' }));
@@ -5761,10 +7292,12 @@ function bindUI(){
   }
   const setGiftOpen = open => {
     const bar = $('#gift-bar');
+    const msgEl = $('#gift-msg');
     bar.classList.toggle('collapsed', !open);
     $('#gift-input').hidden = !open;
     $('#btn-gift-redeem').hidden = !open;
     $('#btn-gift-close').hidden = !open;
+    if(msgEl) msgEl.hidden = !open || !msgEl.textContent;
     if(open) $('#gift-input').focus();
   };
   $('#gift-bar').addEventListener('click', e => {
@@ -5955,12 +7488,16 @@ function handleSpectaclePhase(phase, type){
   if(el){
     clearTimeout(APP.msgTimer);
     if(phase === 'omen' && cfg) el.textContent = cfg.omenText;
-    else if(phase === 'bar_in') el.textContent = '視野收束，深海巨影逼近…';
+    else if(phase === 'bar_in') el.textContent = type === 'humpback_breach' ? '黑邊收束，準備浮上水面…' : '視野收束，深海巨影逼近…';
+    else if(phase === 'breach_climb') el.textContent = '潛水員振鰭上游，朝水面前進…';
+    else if(phase === 'breach_ascent') el.textContent = '潛水員緩緩上浮，海面光暈灑落…';
+    else if(phase === 'breach_surface') el.textContent = '浮出水面，遠方海平線開始翻騰！';
     else if(phase === 'enter') el.textContent = '巨影游入視野…';
     else if(phase === 'bar_out') el.textContent = '視野展開，奇景現身！';
     else if(phase === 'active' && cfg) el.textContent = cfg.activeText;
-    else if(phase === 'outro_bar_in') el.textContent = '巨群緩緩游離，視野收束…';
-    else if(phase === 'outro_fish') el.textContent = '魚群重返身旁…';
+    else if(phase === 'outro_bar_in') el.textContent = type === 'humpback_breach' ? '海面歸於平靜，視野收束…' : '巨群緩緩游離，視野收束…';
+    else if(phase === 'breach_dive') el.textContent = '潛水員潛入水中，重返藍海…';
+    else if(phase === 'outro_fish') el.textContent = type === 'humpback_breach' ? '潛水員與魚群重返珊瑚礁…' : '魚群重返身旁…';
     else if(phase === 'outro_bar_out') el.textContent = '回到珊瑚礁海域…';
     else if(phase === 'exiting') el.textContent = '魚群正緩緩游離畫面…';
     else el.textContent = '';
@@ -5988,7 +7525,7 @@ function boot(){
   reloadReal();
 }
 
-window.OceanApp = { ExamReviewAdapter, SimAdapter, RewardEngine, OceanLedgerStore, createEmptyLedger, normalizeLedger, ledgerTotals, selectPrimaryFeedback, ZONE_DEFS, deriveUnlockedZones, computeZoneStates, SELF_MASTERED_DAILY_CAP, makeGiftCode, redeemGiftCode, SWIM_TYPES, swimTypeOf, wildSpawnSpecs, effectiveProgress, speciesStatus, deriveUnlockedSpecies, deriveUnlockedFormations, normalizeExhibit, barracudaCountOf, farShoalCountOf, formationWeights, pickFormation, boidsForces, clientToLogical, hitInteractiveVisitor, easeInOutCubic, runSelfCheck, metrics: currentMetrics };
+window.OceanApp = { ExamReviewAdapter, SimAdapter, RewardEngine, OceanLedgerStore, createEmptyLedger, normalizeLedger, ledgerTotals, selectPrimaryFeedback, ZONE_DEFS, deriveUnlockedZones, computeZoneStates, SELF_MASTERED_DAILY_CAP, makeGiftCode, redeemGiftCode, SWIM_TYPES, swimTypeOf, wildSpawnSpecs, effectiveProgress, speciesStatus, deriveUnlockedSpecies, deriveUnlockedFormations, exhibitLimitOf, normalizeExhibit, barracudaCountOf, farShoalCountOf, formationWeights, pickFormation, boidsForces, clientToLogical, hitInteractiveVisitor, easeInOutCubic, runSelfCheck, metrics: currentMetrics };
 boot();
 })();
 </script>
