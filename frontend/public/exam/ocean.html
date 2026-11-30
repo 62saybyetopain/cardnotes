@@ -84,6 +84,7 @@ pre.log{margin:8px 0 0;padding:8px;border-radius:6px;background:var(--panel);bor
 <div id="app">
   <header>
     <h1>海域生態</h1>
+    <button id="btn-scene" title="切換水下海域與海面船屋場景">海面場景</button>
     <button id="btn-reload" title="重新讀取考卷資料庫">重新整理</button>
     <button id="btn-back">返回</button>
     <button id="btn-theme" class="icon-btn" aria-label="切換深淺主題"></button>
@@ -1789,6 +1790,30 @@ const SPECTACLE_CFG = {
 
 const PEARL_SPECTACLE_POOL = ['manta_storm', 'whale_pod'];
 
+const SURFACE_SCENE_CFG = {
+  seaY: 120,
+  boat: {
+    x: 152,
+    yOffset: 3,
+    scale: 1.6,
+    widthScale: 1,
+    dir: -1,
+    smoke: true
+  },
+  floatingHouse: {
+    x: 223,
+    yOffset: 7,
+    scale: 1.3,
+    align: 'left',
+    gardenWidth: 25,
+    treeScale: 1,
+    flowers: true,
+    deck: true,
+    lift: 6
+  },
+  ropeSag: 2
+};
+
 function easeInOutCubic(t){
   const c = Math.max(0, Math.min(1, t));
   return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
@@ -2796,6 +2821,31 @@ class OceanEngine {
     this.ctx.imageSmoothingEnabled = false;
     this.metrics = SimAdapter.build(0, 0, 0, 0);
     this.theme = themeNow();
+    this.sceneMode = 'underwater';
+    this.surfaceSmokes = [];
+    this.surfaceSmokeAcc = 0;
+    this.surfaceStars = Array.from({ length: 24 }, (_, i) => ({
+      x: Math.round(hash01(i * 41 + 3) * (LOGICAL_W - 6)) + 3,
+      y: Math.round(hash01(i * 43 + 7) * 76) + 4,
+      p: i * 0.9
+    }));
+    this.surfaceGulls = [
+      { x: 46,  y: 26, vx: 11,  phase: 0.2, rate: 4.8 },
+      { x: 112, y: 38, vx: 8.5, phase: 2.1, rate: 4.2 },
+      { x: 218, y: 22, vx: -9.5, phase: 4.0, rate: 4.5 },
+      { x: 274, y: 46, vx: 7.2, phase: 5.3, rate: 3.9 }
+    ];
+    this.surfaceWhale = {
+      phase: 'wait',
+      timer: 0,
+      waitDur: 2.5,
+      x: 68,
+      y: SURFACE_SCENE_CFG.seaY,
+      scale: 1,
+      dir: 1,
+      spoutAcc: 0
+    };
+    this.surfaceSpout = [];
     this.raf = 0;
     this.lastT = 0;
     this.time = 0;
@@ -4088,7 +4138,700 @@ class OceanEngine {
     }
   }
 
+  setSceneMode(mode){
+    const next = mode === 'surface' ? 'surface' : 'underwater';
+    if(next === 'surface' && this.spectacle.phase !== 'idle') return false;
+    this.sceneMode = next;
+    return true;
+  }
+
+  getSurfaceLayout(){
+    const cfg = SURFACE_SCENE_CFG;
+    const seaY = cfg.seaY;
+    const bCfg = cfg.boat;
+    const hCfg = cfg.floatingHouse;
+    const bobBoat = Math.round(Math.sin(this.time * 1.9) * 1);
+    const bobHouse = Math.round(Math.sin(this.time * 1.9 - 0.8) * 1);
+
+    const bSx = bCfg.scale * bCfg.widthScale;
+    const bSy = bCfg.scale;
+    const boatW = Math.round(40 * bSx);
+    const boatH = Math.round(24 * bSy);
+    const boatLeft = Math.round(bCfg.x);
+    const boatY = seaY + bCfg.yOffset + 3 + bobBoat;
+
+    const hS = hCfg.scale;
+    const houseW = Math.round(32 * hS);
+    const houseH = Math.round(34 * hS);
+    const deckW = hCfg.deck ? Math.round(10 * hS) : 0;
+    const gardenW = Math.max(8, Math.round(hCfg.gardenWidth));
+    const platW = houseW + deckW + gardenW + 6;
+    const platH = Math.max(5, Math.round(4.5 * hS));
+    const platLeft = Math.round(hCfg.x);
+    const houseY = seaY + hCfg.yOffset + bobHouse;
+
+    const boatSternX = bCfg.dir < 0 ? (boatLeft + boatW) : boatLeft;
+    const boatHookY = Math.round(boatY - Math.round(6 * bSy));
+    const houseHookX = (boatLeft + boatW / 2) < (platLeft + platW / 2) ? platLeft : (platLeft + platW);
+    const houseHookY = Math.round(houseY - Math.round(platH * 0.55));
+
+    return {
+      cfg, seaY,
+      boat: { left: boatLeft, x: Math.round(boatLeft + boatW / 2), y: boatY, w: boatW, h: boatH, sx: bSx, sy: bSy, dir: bCfg.dir, hookX: boatSternX, hookY: boatHookY },
+      house: { platLeft, x: Math.round(platLeft + platW / 2), y: houseY, platW, platH, houseW, houseH, deckW, gardenW, scale: hS, align: hCfg.align, hookX: houseHookX, hookY: houseHookY }
+    };
+  }
+
+  emitSurfaceSmoke(count){
+    const ly = this.getSurfaceLayout();
+    const b = ly.boat;
+    const chimX = b.dir < 0 ? Math.round(b.left + 27.5 * b.sx) : Math.round(b.left + b.w - 27.5 * b.sx);
+    const chimY = Math.round(b.y - 19 * b.sy);
+    for(let i = 0; i < count; i++){
+      if(this.surfaceSmokes.length >= 28) this.surfaceSmokes.shift();
+      this.surfaceSmokes.push({
+        x: chimX + (Math.random() - 0.5) * 2,
+        y: chimY - i * 2,
+        vx: -b.dir * (4 + Math.random() * 3),
+        vy: -(8 + Math.random() * 4),
+        size: i % 2 === 0 ? 2 : 1,
+        life: 0,
+        maxLife: 1.8 + Math.random() * 1.1
+      });
+    }
+  }
+
+  updateSurfaceScene(dt){
+    if(SURFACE_SCENE_CFG.boat.smoke){
+      this.surfaceSmokeAcc += dt;
+      if(this.surfaceSmokeAcc >= 0.42){
+        this.surfaceSmokeAcc = 0;
+        this.emitSurfaceSmoke(1);
+      }
+    }
+    for(let i = this.surfaceSmokes.length - 1; i >= 0; i--){
+      const s = this.surfaceSmokes[i];
+      s.life += dt;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      if(s.life >= s.maxLife || s.y < 2) this.surfaceSmokes.splice(i, 1);
+    }
+
+    // 海鷗水平滑翔與邊界循環
+    for(const g of this.surfaceGulls){
+      g.x += g.vx * dt;
+      if(g.vx > 0 && g.x > LOGICAL_W + 14){
+        g.x = -14;
+        g.y = 18 + Math.round(Math.random() * 38);
+      }else if(g.vx < 0 && g.x < -14){
+        g.x = LOGICAL_W + 14;
+        g.y = 18 + Math.round(Math.random() * 38);
+      }
+    }
+
+    // 鯨魚露背與噴氣狀態機（wait -> rise -> blow -> dive）
+    const w = this.surfaceWhale;
+    w.timer += dt;
+    if(w.phase === 'wait'){
+      if(w.timer >= w.waitDur){
+        w.phase = 'rise';
+        w.timer = 0;
+        const depth = Math.random();
+        w.y = Math.round(SURFACE_SCENE_CFG.seaY + depth * (LOGICAL_H - SURFACE_SCENE_CFG.seaY - 16));
+        w.scale = Number((0.65 + depth * 0.85).toFixed(2));
+        w.x = w.y < SURFACE_SCENE_CFG.seaY + 9
+          ? Math.round(36 + Math.random() * 86)
+          : Math.round(38 + Math.random() * (LOGICAL_W - 76));
+        w.dir = Math.random() < 0.5 ? 1 : -1;
+        w.spoutAcc = 0;
+      }
+    }else if(w.phase === 'rise'){
+      if(w.timer >= 1.2){
+        w.phase = 'blow';
+        w.timer = 0;
+        w.spoutAcc = 0;
+      }
+    }else if(w.phase === 'blow'){
+      w.spoutAcc += dt;
+      if(w.spoutAcc >= 0.08 && w.timer <= 1.35){
+        w.spoutAcc = 0;
+        const sc = w.scale || 1;
+        const blowX = w.x + w.dir * Math.round(6 * sc);
+        const blowY = w.y - Math.max(2, Math.round(4 * sc));
+        for(let side of [-1, 1]){
+          if(this.surfaceSpout.length >= 40) this.surfaceSpout.shift();
+          this.surfaceSpout.push({
+            x: blowX,
+            y: blowY,
+            baseY: w.y,
+            sc,
+            vx: side * (5 + Math.random() * 7) * sc + (Math.random() - 0.5) * 2,
+            vy: -(28 + Math.random() * 14) * sc,
+            life: 0,
+            maxLife: 0.75 + Math.random() * 0.45,
+            size: (sc >= 1.05 || Math.random() < 0.45) ? 2 : 1
+          });
+        }
+      }
+      if(w.timer >= 1.9){
+        w.phase = 'dive';
+        w.timer = 0;
+      }
+    }else if(w.phase === 'dive'){
+      if(w.timer >= 1.4){
+        w.phase = 'wait';
+        w.timer = 0;
+        w.waitDur = 9 + Math.random() * 5;
+      }
+    }
+
+    // 噴氣水霧粒子拋物線下墜
+    for(let i = this.surfaceSpout.length - 1; i >= 0; i--){
+      const p = this.surfaceSpout[i];
+      p.life += dt;
+      p.vy += 42 * (p.sc || 1) * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      if(p.life >= p.maxLife || p.y > (p.baseY || SURFACE_SCENE_CFG.seaY) + 2){
+        this.surfaceSpout.splice(i, 1);
+      }
+    }
+  }
+
+  drawSurfaceScene(ctx, pal){
+    const ly = this.getSurfaceLayout();
+    const { cfg, seaY, boat: b, house: h } = ly;
+    const isLight = this.theme === 'light';
+
+    if(isLight){
+      const sky = ['#7ebcd6', '#9dd0e4', '#bfe3ee', '#dcf2f6', '#eef9fa'];
+      const sh = Math.ceil(seaY / sky.length);
+      for(let i = 0; i < sky.length; i++){
+        ctx.fillStyle = sky[i];
+        ctx.fillRect(0, i * sh, LOGICAL_W, sh + 1);
+      }
+      const cShift = (this.time * 2.2) % (LOGICAL_W + 60);
+      ctx.fillStyle = '#f6fcfd';
+      [[34, 24, 34, 6], [136, 18, 42, 7], [238, 30, 30, 5]].forEach(([cx, cy, cw, ch]) => {
+        const x = Math.round(((cx + cShift) % (LOGICAL_W + 60)) - 30);
+        ctx.fillRect(x, cy, cw, ch);
+        ctx.fillRect(x + 5, cy - 3, cw - 12, 3);
+      });
+    }else{
+      const sky = ['#091724', '#0e2235', '#153048', '#1d3f5b', '#28506d'];
+      const sh = Math.ceil(seaY / sky.length);
+      for(let i = 0; i < sky.length; i++){
+        ctx.fillStyle = sky[i];
+        ctx.fillRect(0, i * sh, LOGICAL_W, sh + 1);
+      }
+      for(const st of this.surfaceStars){
+        const tw = Math.sin(this.time * 2.6 + st.p) > 0.25;
+        ctx.fillStyle = tw ? '#eef8ff' : '#6c93b0';
+        ctx.fillRect(st.x, st.y, 1, 1);
+      }
+      const mx = 52;
+      ctx.fillStyle = 'rgba(214,242,255,0.14)';
+      ctx.fillRect(mx - 6, 18, 22, 22);
+      ctx.fillStyle = '#e8f6ff';
+      ctx.fillRect(mx, 22, 10, 10);
+      ctx.fillRect(mx + 2, 20, 6, 14);
+      ctx.fillRect(mx - 2, 24, 14, 6);
+    }
+
+    const seaBands = isLight
+      ? ['#4784a1', '#38728f', '#2d617d', '#23516b', '#1b4259']
+      : ['#1b435a', '#15364a', '#102b3c', '#0c2130', '#081724'];
+    const seaH = LOGICAL_H - seaY;
+    const sbH = Math.ceil(seaH / seaBands.length);
+    for(let i = 0; i < seaBands.length; i++){
+      ctx.fillStyle = seaBands[i];
+      ctx.fillRect(0, seaY + i * sbH, LOGICAL_W, sbH + 1);
+    }
+    ctx.fillStyle = isLight ? '#d5eef5' : '#4a7f99';
+    ctx.fillRect(0, seaY, LOGICAL_W, 1);
+
+    const waveShift = Math.floor(this.time * 7);
+    ctx.fillStyle = isLight ? '#bce3ed' : '#32637c';
+    for(let r = 0; r < 5; r++){
+      const wy = seaY + 5 + r * 11;
+      for(let x = ((r * 19 + waveShift) % 32) - 16; x < LOGICAL_W; x += 32){
+        ctx.fillRect(x, wy, 10 + (r % 2) * 4, 1);
+      }
+    }
+    if(!isLight){
+      const mx = 52;
+      ctx.fillStyle = 'rgba(218,244,255,0.22)';
+      for(let r = 0; r < 8; r++){
+        const sw = Math.max(4, 18 - r);
+        const sx = mx + 5 - Math.floor(sw / 2) + Math.round(Math.sin(this.time * 3 + r) * 2);
+        ctx.fillRect(sx, seaY + 3 + r * 7, sw, 1);
+      }
+    }
+
+    // 0A. 天空像素海鷗（3 拍振翅）
+    const cGullBody = isLight ? '#f7fbfc' : '#8ea8bd';
+    const cGullTip = isLight ? '#5c7585' : '#435b70';
+    for(const g of this.surfaceGulls){
+      const gx = Math.round(g.x);
+      const gy = Math.round(g.y + Math.sin(this.time * 2.2 + g.phase) * 1.5);
+      const flap = Math.floor(this.time * g.rate + g.phase) % 4;
+      ctx.fillStyle = cGullBody;
+      ctx.fillRect(gx, gy, 2, 1);
+      if(flap === 0){
+        ctx.fillRect(gx - 2, gy - 1, 2, 1);
+        ctx.fillRect(gx + 2, gy - 1, 2, 1);
+        ctx.fillStyle = cGullTip;
+        ctx.fillRect(gx - 3, gy - 2, 1, 1);
+        ctx.fillRect(gx + 4, gy - 2, 1, 1);
+      }else if(flap === 1 || flap === 3){
+        ctx.fillRect(gx - 2, gy, 2, 1);
+        ctx.fillRect(gx + 2, gy, 2, 1);
+        ctx.fillStyle = cGullTip;
+        ctx.fillRect(gx - 3, gy, 1, 1);
+        ctx.fillRect(gx + 4, gy, 1, 1);
+      }else{
+        ctx.fillRect(gx - 2, gy + 1, 2, 1);
+        ctx.fillRect(gx + 2, gy + 1, 2, 1);
+        ctx.fillStyle = cGullTip;
+        ctx.fillRect(gx - 3, gy + 1, 1, 1);
+        ctx.fillRect(gx + 4, gy + 1, 1, 1);
+      }
+    }
+
+    // 0B. 遠景鯨魚（位於船屋後方時先畫）
+    const whaleInFront = this.surfaceWhale.y >= h.y;
+    if(!whaleInFront) this.drawSurfaceWhale(ctx, isLight);
+
+    // 1. 拖船船尾與浮台間的纜繩
+    const ropeSteps = 16;
+    ctx.fillStyle = isLight ? '#232e36' : '#111a22';
+    for(let i = 0; i <= ropeSteps; i++){
+      const t = i / ropeSteps;
+      const rx = Math.round(b.hookX + (h.hookX - b.hookX) * t);
+      const ry = Math.round(b.hookY + (h.hookY - b.hookY) * t + Math.sin(t * Math.PI) * cfg.ropeSag);
+      ctx.fillRect(rx, ry, 1, 1);
+    }
+
+    // 2. 拖船（對齊模擬器：平直綠船舷＋4 輪胎＋單層白駕駛室＋獨立紅白煙囪＋桅杆雙旗）
+    const bx = (u, w, yFromBottom, hPx, col) => {
+      const rw = Math.max(1, Math.round(w * b.sx));
+      const rh = Math.max(1, Math.round(hPx * b.sy));
+      const x1 = b.dir < 0 ? Math.round(b.left + u * b.sx) : Math.round(b.left + b.w - (u + w) * b.sx);
+      const y1 = Math.round(b.y - yFromBottom * b.sy);
+      ctx.fillStyle = col;
+      ctx.fillRect(x1, y1, rw, rh);
+    };
+    const cHull = isLight ? '#4b7e59' : '#335943';
+    const cHullHi = isLight ? '#6fa37b' : '#4a755a';
+    const cKeel = isLight ? '#593d2e' : '#3d2a20';
+    const cStripe = isLight ? '#c8d6cc' : '#85968f';
+    const cCabin = isLight ? '#f0f1e8' : '#b7bec0';
+    const cCabinSh = isLight ? '#d5d6ca' : '#949ca0';
+    const cWin = isLight ? '#528ab0' : '#ffe394';
+    const cRed = isLight ? '#c94836' : '#9e392d';
+    const cTire = '#1f262b';
+
+    // 煙囪蒸氣
+    for(const s of this.surfaceSmokes){
+      const rem = 1 - s.life / s.maxLife;
+      ctx.save();
+      ctx.globalAlpha = rem * (isLight ? 0.65 : 0.45);
+      ctx.fillStyle = isLight ? '#f4f8fa' : '#9bb3c2';
+      ctx.fillRect(Math.round(s.x), Math.round(s.y), s.size, s.size);
+      ctx.restore();
+    }
+
+    // 桅杆與兩面飄盪的紅白信號旗
+    bx(17, 0.8, 25, 10, '#36414a');
+    const waveA = Math.sin(this.time * 6.5) > 0 ? 0.55 : -0.25;
+    const waveB = Math.sin(this.time * 6.5 - 1.4) > 0 ? 0.55 : -0.25;
+    // 上方信號旗（紅-白-紅，旗尾隨風上下飄盪）
+    bx(17.9, 1.1, 24.6, 1.5, cRed);
+    bx(19.0, 1.0, 24.6 + waveA * 0.6, 1.5, '#f5f7f8');
+    bx(20.0, 1.1, 24.6 + waveA, 1.5, cRed);
+    // 下方信號旗（白-紅，旗尾錯拍飄盪）
+    bx(17.9, 1.1, 22.3, 1.5, '#f5f7f8');
+    bx(19.0, 1.3, 22.3 + waveB, 1.5, cRed);
+
+    // 獨立紅白煙囪（黑頂＋白環＋紅身＋側管）
+    bx(25, 5, 17.4, 10.6, cRed);
+    bx(25, 5, 15.6, 2.2, cCabin);
+    bx(25, 5, 19.0, 1.8, '#232b32');
+    bx(23.8, 1.3, 10.2, 1.8, cRed);
+
+    // 單層白駕駛室
+    bx(10, 12.5, 15, 8.5, cCabin);
+    bx(21, 1.5, 15, 8.5, cCabinSh);
+    bx(9.5, 13.5, 15.8, 1.1, cHull);
+    bx(11.5, 2.8, 13.2, 3.2, cWin);
+    bx(15.2, 2.8, 13.2, 3.2, cWin);
+
+    // 平直雙層綠船身、純白水線條、水線下綠邊與深褐吃水底（對齊模擬器）
+    const cHullDk = isLight ? '#386346' : '#264533';
+    const cTireHi = '#6b747c';
+    bx(0, 40, 7.0, 2.2, cHullHi);
+    bx(0, 6.2, 7.9, 1.1, cHullHi);
+    bx(0, 40, 4.8, 3.6, cHull);
+    bx(0, 0.9, 7.0, 5.8, cHullDk);
+    bx(39.1, 0.9, 7.0, 5.8, cHullDk);
+    bx(1.2, 37.6, 3.0, 1.0, isLight ? '#f5f8f9' : '#b8c8cc');
+    bx(0.8, 38.4, 2.0, 0.9, cHullDk);
+    bx(1.8, 36.4, 1.3, 1.3, cKeel);
+
+    // 4 顆黑色輪胎防舷材（含左上角反光高光點）
+    [2.6, 13.4, 24.2, 34.6].forEach(u => {
+      bx(u, 3.2, 5.6, 2.8, cTire);
+      bx(u + 0.6, 0.8, 5.0, 0.8, cTireHi);
+    });
+
+    // 船底水花
+    ctx.fillStyle = isLight ? '#e8f8fb' : '#7eb6c9';
+    ctx.fillRect(b.left - 1, Math.round(b.y), b.w + 2, 1);
+
+    // 3. 浮動和洋折衷房屋（正面 2D：左洋館＋右日式瓦頂平房）＋花叢喬木小花園
+    const platTop = h.y - h.platH;
+    const lift = cfg.floatingHouse.lift;
+    const floorY = platTop - lift;
+    const cPlat = isLight ? '#7d6248' : '#574534';
+    const cPlatHi = isLight ? '#a88a68' : '#75614a';
+    const cPlatDk = isLight ? '#54402e' : '#3a2d20';
+    const cWestWall = isLight ? '#f2f4f0' : '#aeb8b4';
+    const cWestLine = isLight ? '#d8ded8' : '#8d9994';
+    const cRoof = isLight ? '#c45142' : '#8a3930';
+    const cRoofHi = isLight ? '#de7868' : '#a85146';
+    const cRoofDk = isLight ? '#873329' : '#5c231d';
+    const cShutter = isLight ? '#9ec98f' : '#65855c';
+    const cJpRoof = isLight ? '#454f59' : '#2a333b';
+    const cJpRoofHi = isLight ? '#616e7a' : '#3d4a54';
+    const cJpRoofDk = isLight ? '#2a3138' : '#192026';
+    const cJpWood = isLight ? '#785236' : '#523824';
+    const cJpWoodDk = isLight ? '#4f3522' : '#332216';
+    const cGlass = isLight ? '#4c6d80' : '#f7d57c';
+    const cGlassHi = isLight ? '#a8cfde' : '#fff3c4';
+    const cGrass = isLight ? '#5c9442' : '#3b6131';
+    const cLeafDk = isLight ? '#34612c' : '#234222';
+    const cLeafMd = isLight ? '#528f3d' : '#376130';
+    const cLeafHi = isLight ? '#7cb854' : '#538041';
+    const cConc = isLight ? '#a3a6a4' : '#6a6e6d';
+    const cConcHi = isLight ? '#c9ccca' : '#868a89';
+    const cConcDk = isLight ? '#7c807e' : '#4c504f';
+    const cJpWoodHi = isLight ? '#9a6b47' : '#6a4a32';
+    const cEaveShade = isLight ? '#3a2a1e' : '#241910';
+    const cJpRoofSh = isLight ? '#3a444e' : '#222b32';
+    const cJpRoofEdge = isLight ? '#7e8b97' : '#52606b';
+
+    // 浮台底座
+    ctx.fillStyle = cPlat;
+    ctx.fillRect(h.platLeft, platTop, h.platW, h.platH);
+    ctx.fillStyle = cPlatHi;
+    ctx.fillRect(h.platLeft, platTop, h.platW, 1);
+    ctx.fillStyle = cPlatDk;
+    ctx.fillRect(h.platLeft, h.y - 1, h.platW, 1);
+    ctx.fillStyle = isLight ? '#e8f8fb' : '#7eb6c9';
+    ctx.fillRect(h.platLeft - 1, h.y, h.platW + 2, 1);
+
+    // 分配房屋（洋館＋日式平房）與花圃區間
+    const bldgW = h.houseW + h.deckW;
+    const bldgLeft = h.align === 'left' ? (h.platLeft + 3) : (h.platLeft + h.platW - 3 - bldgW);
+    const gardenLeft = h.align === 'left' ? (bldgLeft + bldgW) : (h.platLeft + 3);
+    const westW = Math.round(bldgW * 0.56);
+    const jpW = bldgW - westW;
+    const westLeft = bldgLeft;
+    const jpLeft = bldgLeft + westW;
+
+    // 3A. 右側日式瓦頂平房（先畫，讓洋館屋簷自然覆蓋接縫）
+    const jpWallH = Math.round(h.houseH * 0.34);
+    const jpRoofH = Math.round(h.houseH * 0.24);
+    const jpWallTop = floorY - jpWallH;
+    const jpExt = 3;
+    const jpRoofTop = jpWallTop - jpRoofH;
+
+    // 深灰黑日式瓦片屋頂
+    for(let r = 0; r < jpRoofH; r++){
+      const t = r / Math.max(1, jpRoofH - 1);
+      const rw = Math.round(jpW * 0.72 + (jpW * 0.32 + jpExt) * t);
+      if(r < 3){
+        ctx.fillStyle = r === 0 ? cJpRoofDk : (r === 1 ? cJpRoofHi : cJpRoofSh);
+        ctx.fillRect(jpLeft - 1, jpRoofTop + r, rw + 1, 1);
+      } else {
+        const crest = (r - 3) % 2 === 0;
+        const shift = Math.floor((r - 3) / 2) % 2 === 1 ? 2 : 0;
+        for(let x = 0; x <= rw; x++){
+          const k = (x + shift) % 4;
+          ctx.fillStyle = crest ? (k === 1 || k === 2 ? cJpRoofHi : cJpRoof) : (k === 3 ? cJpRoofDk : cJpRoofSh);
+          ctx.fillRect(jpLeft - 1 + x, jpRoofTop + r, 1, 1);
+        }
+      }
+      if(r >= 1){
+        ctx.fillStyle = cJpRoofEdge;
+        ctx.fillRect(jpLeft - 1 + rw, jpRoofTop + r, 1, 1);
+        ctx.fillStyle = cJpRoofDk;
+        ctx.fillRect(jpLeft + rw, jpRoofTop + r, 1, 1);
+      }
+    }
+    const ridgeEndX = jpLeft + Math.round(jpW * 0.72);
+    ctx.fillStyle = cJpRoofDk;
+    ctx.fillRect(ridgeEndX, jpRoofTop - 1, 2, 1);
+    ctx.fillStyle = cJpRoofHi;
+    ctx.fillRect(ridgeEndX, jpRoofTop, 1, 1);
+    const eaveW = jpW + jpExt + 2;
+    ctx.fillStyle = cJpRoofDk;
+    ctx.fillRect(jpLeft - 1, jpWallTop - 1, eaveW, 1);
+    // 瓦頂下方紅褐色簷板
+    ctx.fillStyle = cRoof;
+    ctx.fillRect(jpLeft - 1, jpWallTop, eaveW, 1);
+    for(let x = jpLeft; x < jpLeft + eaveW - 2; x += 4){
+      ctx.fillStyle = cWestWall;
+      ctx.fillRect(x, jpWallTop, 2, 1);
+      ctx.fillStyle = cRoofDk;
+      ctx.fillRect(x + 2, jpWallTop, 1, 1);
+    }
+    ctx.fillStyle = cRoofDk;
+    ctx.fillRect(jpLeft - 1, jpWallTop + 1, eaveW, 1);
+
+    // 日式白牆帶＋深木色格子拉門與緣側
+    ctx.fillStyle = cWestWall;
+    ctx.fillRect(jpLeft, jpWallTop + 2, jpW, 2);
+    ctx.fillStyle = cJpWood;
+    ctx.fillRect(jpLeft, jpWallTop + 4, jpW, jpWallH - 4);
+    ctx.fillStyle = cGlass;
+    ctx.fillRect(jpLeft + 2, jpWallTop + 5, jpW - 5, Math.max(4, jpWallH - 7));
+    ctx.fillStyle = cJpWood;
+    for(let gx = jpLeft + 5; gx < jpLeft + jpW - 3; gx += 4){
+      ctx.fillRect(gx, jpWallTop + 5, 1, Math.max(4, jpWallH - 7));
+    }
+    ctx.fillRect(jpLeft + 2, jpWallTop + 8, jpW - 5, 1);
+    // 緣側底部基座
+    const veraW = jpW + jpExt;
+    const postH = floorY - jpWallTop - 4;
+    ctx.fillStyle = cEaveShade;
+    ctx.fillRect(jpLeft, jpWallTop + 2, veraW, 1);
+    ctx.fillStyle = cJpWoodDk;
+    ctx.fillRect(jpLeft - 1, jpWallTop + 3, veraW + 2, 1);
+    for(let i = 0; i < 4; i++){
+      const px = jpLeft - 1 + Math.round(i * (veraW - 1) / 3);
+      ctx.fillStyle = cJpWood;
+      ctx.fillRect(px, jpWallTop + 4, 2, postH);
+      ctx.fillStyle = cJpWoodHi;
+      ctx.fillRect(px, jpWallTop + 4, 1, postH);
+      ctx.fillStyle = cJpWoodDk;
+      ctx.fillRect(px + 1, jpWallTop + 4, 1, postH);
+      ctx.fillRect(px - 1, jpWallTop + 3, 4, 1);
+    }
+    ctx.fillStyle = cJpWoodHi;
+    ctx.fillRect(jpLeft - 1, floorY - 1, veraW + 2, 1);
+
+    // 3B. 左側紅頂白牆洋館（正面 2D）
+    const westWallH = Math.round(h.houseH * 0.50);
+    const westRoofH = h.houseH - westWallH;
+    const westWallTop = floorY - westWallH;
+    const westPeakY = westWallTop - westRoofH;
+    const westMidX = westLeft + westW / 2;
+
+    // 白色水平木板牆
+    ctx.fillStyle = cWestWall;
+    ctx.fillRect(westLeft, westWallTop, westW, westWallH);
+
+    // 陡峭紅屋頂＋內嵌白色三角山牆＋屋頂尖塔
+    for(let r = 0; r <= westRoofH; r++){
+      const t = r / Math.max(1, westRoofH);
+      const halfSpan = Math.round((westW * 0.56) * t);
+      const ry = westPeakY + r;
+      const rw = Math.max(2, halfSpan * 2);
+      const rx0 = Math.round(westMidX - rw / 2);
+      ctx.fillStyle = r < 4 ? cRoofHi : cRoof;
+      ctx.fillRect(rx0, ry, rw, 1);
+      if(r >= 5 && halfSpan > 3){
+        ctx.fillStyle = cWestWall;
+        ctx.fillRect(rx0 + 2, ry, Math.max(1, rw - 4), 1);
+      }
+      ctx.fillStyle = cRoofDk;
+      ctx.fillRect(rx0, ry, 1, 1);
+      ctx.fillRect(rx0 + rw - 1, ry, 1, 1);
+    }
+    ctx.fillStyle = cRoofDk;
+    ctx.fillRect(Math.round(westMidX) - 1, westPeakY - 3, 2, 3);
+    ctx.fillStyle = cRoofHi;
+    ctx.fillRect(Math.round(westMidX) - 1, westPeakY - 2, 2, 1);
+
+    // 洋館二樓格窗＋淺綠百葉窗
+    const w2W = Math.max(6, 2 * Math.round(2.25 * h.scale));
+    const w2H = Math.max(5, Math.round(4.5 * h.scale));
+    const w2X = Math.round(westMidX - w2W / 2);
+    const w2Y = westWallTop - Math.round(westRoofH * 0.48);
+    ctx.fillStyle = cGlass;
+    ctx.fillRect(w2X, w2Y, w2W, w2H);
+    ctx.fillStyle = cWestWall;
+    ctx.fillRect(w2X + Math.floor(w2W / 2) - 1, w2Y, 2, w2H);
+    ctx.fillRect(w2X, w2Y + Math.floor(w2H / 2), w2W, 1);
+    ctx.fillStyle = cShutter;
+    ctx.fillRect(w2X - 3, w2Y, 3, w2H);
+    ctx.fillRect(w2X + w2W, w2Y, 3, w2H);
+
+    // 一樓白色格狀落地玻璃門
+    const doorW = Math.max(12, Math.round(westW * 0.68));
+    const doorH = Math.max(8, westWallH - 4);
+    const doorX = Math.round(westMidX - doorW / 2);
+    const doorY = floorY - doorH;
+    ctx.fillStyle = cGlass;
+    ctx.fillRect(doorX, doorY, doorW, doorH);
+    ctx.fillStyle = cGlassHi;
+    ctx.fillRect(doorX + 1, doorY + 1, Math.max(2, Math.floor(doorW * 0.25)), Math.max(2, Math.floor(doorH * 0.35)));
+    ctx.fillStyle = cWestWall;
+    ctx.fillRect(doorX + Math.floor(doorW / 3), doorY, 1, doorH);
+    ctx.fillRect(doorX + Math.floor(doorW * 2 / 3), doorY, 1, doorH);
+    ctx.fillRect(doorX, doorY + Math.floor(doorH * 0.32), doorW, 1);
+    ctx.fillRect(doorX, doorY + Math.floor(doorH * 0.66), doorW, 1);
+
+    // 白色木造花架棚（Pergola）與左右兩根白柱
+    if(cfg.floatingHouse.deck){
+      const pergY = doorY - 2;
+      ctx.fillStyle = cWestWall;
+      ctx.fillRect(westLeft + 1, pergY, westW - 2, 1);
+      for(let px2 = westLeft + 2; px2 < westLeft + westW - 1; px2 += 3){
+        ctx.fillRect(px2, pergY - 1, 1, 1);
+      }
+      ctx.fillStyle = cWestLine;
+      ctx.fillRect(westLeft + 2, pergY + 1, 1, floorY - pergY - 1);
+      ctx.fillRect(westLeft + westW - 3, pergY + 1, 1, floorY - pergY - 1);
+    }
+
+    const plinthLeft = westLeft - 1;
+    const plinthW = jpLeft + jpW + jpExt + 2 - plinthLeft;
+    ctx.fillStyle = cConc;
+    ctx.fillRect(plinthLeft, floorY, plinthW, lift);
+    ctx.fillStyle = cConcHi;
+    ctx.fillRect(plinthLeft, floorY, plinthW, 1);
+    ctx.fillStyle = cConcDk;
+    ctx.fillRect(plinthLeft, platTop - 1, plinthW, 1);
+    ctx.fillRect(jpLeft - 1, floorY, 1, lift);
+    const stepN = Math.floor(lift / 2);
+    let stairRight = jpLeft;
+    for(let i = 0; i < stepN; i++){
+      const sw = doorW - 2 + i * 4;
+      const sx = Math.round(westMidX - sw / 2);
+      ctx.fillStyle = cConcHi;
+      ctx.fillRect(sx, floorY + 2 * i, sw, 1);
+      ctx.fillStyle = cConcDk;
+      ctx.fillRect(sx, floorY + 2 * i + 1, sw, 1);
+      stairRight = sx + sw;
+    }
+
+    // 小花圃：草地、花叢、方圓冠闊葉喬木
+    const grassLeft = h.align === 'left' ? stairRight + 1 : gardenLeft;
+    ctx.fillStyle = cGrass;
+    ctx.fillRect(grassLeft, platTop - 2, gardenLeft + h.gardenW - grassLeft, 2);
+
+    const ts = cfg.floatingHouse.treeScale * h.scale;
+    const treeX = Math.round(gardenLeft + h.gardenW * (h.align === 'left' ? 0.68 : 0.32));
+    const trunkH = Math.max(5, Math.round(5.5 * ts));
+    const trunkW = Math.max(2, Math.round(2 * ts));
+    ctx.fillStyle = isLight ? '#6b4730' : '#4a3222';
+    ctx.fillRect(treeX - Math.floor(trunkW / 2), platTop - 2 - trunkH, trunkW, trunkH);
+
+    const crownW = Math.max(8, Math.round(10 * ts));
+    const crownH = Math.max(7, Math.round(8.5 * ts));
+    const cLeft = Math.round(treeX - crownW / 2);
+    const cTop = platTop - 2 - trunkH - crownH + 1;
+    ctx.fillStyle = cLeafDk;
+    ctx.fillRect(cLeft + 1, cTop, crownW - 2, crownH);
+    ctx.fillRect(cLeft, cTop + 1, crownW, crownH - 2);
+    ctx.fillStyle = cLeafMd;
+    ctx.fillRect(cLeft + 1, cTop + 1, crownW - 2, crownH - 3);
+    ctx.fillStyle = cLeafHi;
+    ctx.fillRect(cLeft + 2, cTop + 1, Math.max(2, Math.floor(crownW * 0.45)), Math.max(2, Math.floor(crownH * 0.4)));
+
+    if(cfg.floatingHouse.flowers){
+      const flCols = isLight ? ['#e85d63', '#f5d442', '#fff7e8', '#f29bc0'] : ['#ba4a50', '#c7aa36', '#d8d2c0', '#c4799a'];
+      for(let fx = grassLeft + 1; fx < gardenLeft + h.gardenW - 1; fx += 3){
+        const ci = Math.floor(hash01(fx * 7.3) * flCols.length);
+        ctx.fillStyle = cLeafDk;
+        ctx.fillRect(fx - 1, platTop - 3, 2, 1);
+        ctx.fillStyle = flCols[ci];
+        ctx.fillRect(fx, platTop - 3 - (fx % 2), 1, 1);
+      }
+    }
+
+    // 4. 前景鯨魚（位於船屋前方時壓在船屋上層）
+    if(whaleInFront) this.drawSurfaceWhale(ctx, isLight);
+
+    // 海面點擊漣漪
+    ctx.fillStyle = pal.ripple;
+    for(const rp of this.ripples){
+      const pts = 12;
+      for(let k = 0; k < pts; k++){
+        const a = (k / pts) * Math.PI * 2;
+        ctx.fillRect(Math.round(rp.x + Math.cos(a) * rp.r), Math.round(rp.y + Math.sin(a) * rp.r * 0.45), 1, 1);
+      }
+    }
+  }
+
+  drawSurfaceWhale(ctx, isLight){
+    const w = this.surfaceWhale;
+    const sc = w.scale || 1;
+    const wyBase = Math.round(w.y || SURFACE_SCENE_CFG.seaY);
+
+    if(w.phase !== 'wait'){
+      let emerge = 1;
+      if(w.phase === 'rise') emerge = easeInOutCubic(Math.min(1, w.timer / 1.2));
+      else if(w.phase === 'dive') emerge = 1 - easeInOutCubic(Math.min(1, w.timer / 1.4));
+
+      const backH = Math.round(emerge * 6 * sc);
+      const halfW = Math.round((11 + emerge * 5) * sc);
+      const wx = Math.round(w.x);
+      const cWhale = isLight ? '#38586e' : '#243c4f';
+      const cWhaleHi = isLight ? '#5a8099' : '#3a5c75';
+      const cFoam = isLight ? '#eef9fc' : '#8ec4d6';
+
+      if(backH > 0){
+        for(let row = 0; row < backH; row++){
+          const frac = row / Math.max(1, backH);
+          const span = Math.max(3, Math.round(halfW * Math.sin((1 - frac * 0.72) * Math.PI * 0.5)));
+          const wy = wyBase - row;
+          ctx.fillStyle = row === backH - 1 ? cWhaleHi : cWhale;
+          ctx.fillRect(wx - span, wy, span * 2, 1);
+        }
+        // 水線白色泡沫
+        ctx.fillStyle = cFoam;
+        ctx.fillRect(wx - halfW - 2, wyBase, halfW * 2 + 4, 1);
+      }
+    }
+
+    // 雙色水氣粒子（藍灰底＋純白高光）
+    const cSpoutBase = isLight ? '#6e9fb5' : '#5889a3';
+    const cSpoutHi = isLight ? '#ffffff' : '#e6f8ff';
+    for(const p of this.surfaceSpout){
+      const rem = 1 - p.life / p.maxLife;
+      const alpha = rem > 0.45 ? 1 : (rem / 0.45);
+      const px = Math.round(p.x);
+      const py = Math.round(p.y);
+      ctx.save();
+      ctx.globalAlpha = alpha * (isLight ? 0.95 : 0.8);
+      ctx.fillStyle = cSpoutBase;
+      ctx.fillRect(px, py, p.size + 1, p.size + 1);
+      ctx.fillStyle = cSpoutHi;
+      ctx.fillRect(px, py, p.size, p.size);
+      ctx.restore();
+    }
+  }
+
   handleClick(x, y){
+    if(this.sceneMode === 'surface'){
+      const ly = this.getSurfaceLayout();
+      const b = ly.boat;
+      const h = ly.house;
+      if(x >= b.left - 2 && x <= b.left + b.w + 2 && y >= b.y - b.h - 4 && y <= b.y + 4){
+        this.emitSurfaceSmoke(4);
+        this.addRipple(b.x, b.y + 1, 11);
+        return { type: 'surface_boat', x, y };
+      }
+      if(x >= h.platLeft - 2 && x <= h.platLeft + h.platW + 2 && y >= h.y - h.platH - h.houseH - ly.cfg.floatingHouse.lift - 4 && y <= h.y + 4){
+        this.addRipple(h.x, h.y + 1, 13);
+        return { type: 'surface_house', x, y };
+      }
+      this.addRipple(x, Math.max(ly.seaY + 2, y), 12);
+      return { type: 'surface_water', x, y };
+    }
     const spPhase = this.spectacle.phase;
     if(spPhase !== 'idle' && spPhase !== 'omen'){
       this.addRipple(x, y, 13);
@@ -4748,6 +5491,7 @@ class OceanEngine {
     this.updateCreatures(dt);
     this.updateInteractions(dt);
     this.updateSpectacle(dt);
+    if(this.sceneMode === 'surface') this.updateSurfaceScene(dt);
   }
 
   updateInteractions(dt){
@@ -5300,6 +6044,11 @@ class OceanEngine {
     const sp = this.spectacle;
     ctx.imageSmoothingEnabled = false;
 
+    if(this.sceneMode === 'surface'){
+      this.drawSurfaceScene(ctx, pal);
+      return;
+    }
+
     if(sp.phase === 'idle' || sp.phase === 'omen' || sp.type === 'grand_migration'){
       this.drawSideWorld(ctx, pal);
       return;
@@ -5823,6 +6572,10 @@ function deductTicket(){
 function summonFromDex(id){
   const sp = SPECIES_CATALOG.find(s => s.id === id);
   if(!sp) return false;
+  if(APP.engine.sceneMode === 'surface'){
+    flashInteractMsg('目前在海面場景，請先切回水下海域再召喚魚種（未扣券）');
+    return false;
+  }
   if(APP.engine.spectacle.phase !== 'idle'){
     flashInteractMsg('奇景進行中，暫時無法召喚魚種（未扣券）');
     return false;
@@ -5868,6 +6621,10 @@ function useFormationControl(mode){
       renderFormationBar(m);
       return true;
     }
+    return false;
+  }
+  if(APP.engine.sceneMode === 'surface'){
+    flashInteractMsg('目前在海面場景，請先切回水下海域再啟動隊形（未扣券）');
     return false;
   }
   if(APP.engine.spectacle.phase !== 'idle'){
@@ -5972,6 +6729,10 @@ function renderSpecBar(m){
 function useSpectacleQuota(type){
   const spDef = SPEC_LIST.find(q => q.id === type);
   if(!spDef) return false;
+  if(APP.engine.sceneMode === 'surface'){
+    flashInteractMsg('目前在海面場景，請先切回水下海域再觸發奇景（未扣額度）');
+    return false;
+  }
   if(APP.engine.spectacle.phase !== 'idle'){
     flashInteractMsg('目前正有奇景進行中，請等這場結束再觸發');
     return false;
@@ -7197,6 +7958,43 @@ function runSelfCheck(){
     !fr0.ledger.unlocked.formations.includes('wave') && fr1.ledger.unlocked.formations.includes('wave') &&
     fr1.primaryFeedback && fr1.primaryFeedback.tier === 'surprise' && fr2.events.length === 0);
 
+  const surfaceOk = (() => {
+    const prevMode = eng.sceneMode, prevSp = eng.spectacle.phase, prevFoods = eng.foods.slice();
+    try{
+      eng.spectacle.phase = 'active';
+      const blockDuringSpec = !eng.setSceneMode('surface');
+      eng.spectacle.phase = 'idle';
+      const enterOk = eng.setSceneMode('surface') && eng.sceneMode === 'surface';
+      eng.foods = [];
+      const clickBoat = eng.handleClick(SURFACE_SCENE_CFG.boat.x, SURFACE_SCENE_CFG.seaY - 2);
+      const clickHouse = eng.handleClick(SURFACE_SCENE_CFG.floatingHouse.x, SURFACE_SCENE_CFG.seaY - 6);
+      eng.draw();
+      const noFoodLeak = eng.foods.length === 0;
+      const backOk = eng.setSceneMode('underwater') && eng.sceneMode === 'underwater';
+      const ly = eng.getSurfaceLayout();
+      const cfgOk = SURFACE_SCENE_CFG.seaY === 120 && ly.boat.left === 152 &&
+        ly.house.platLeft === 223 && ly.house.gardenW === 25 && SURFACE_SCENE_CFG.ropeSag === 2;
+      eng.surfaceWhale.phase = 'wait';
+      eng.surfaceWhale.timer = eng.surfaceWhale.waitDur;
+      eng.updateSurfaceScene(0.1);
+      const whaleRangeOk = eng.surfaceWhale.phase === 'rise' &&
+        eng.surfaceWhale.y >= SURFACE_SCENE_CFG.seaY && eng.surfaceWhale.y <= LOGICAL_H - 16 &&
+        eng.surfaceWhale.scale >= 0.65 && eng.surfaceWhale.scale <= 1.5;
+      eng.surfaceWhale.phase = 'blow';
+      eng.surfaceWhale.timer = 0.2;
+      eng.surfaceWhale.spoutAcc = 0.1;
+      eng.updateSurfaceScene(0.1);
+      const wildlifeOk = whaleRangeOk && eng.surfaceGulls.length >= 4 && eng.surfaceSpout.length > 0 && eng.surfaceSpout.length <= 40;
+      return cfgOk && wildlifeOk && blockDuringSpec && enterOk && clickBoat.type === 'surface_boat' &&
+        clickHouse.type === 'surface_house' && noFoodLeak && backOk;
+    }finally{
+      eng.sceneMode = prevMode;
+      eng.spectacle.phase = prevSp;
+      eng.foods = prevFoods;
+    }
+  })();
+  assert('獨立海面船屋場景參數正確、與奇景互斥且點擊不外洩至水下投餵', surfaceOk);
+
   const failed = results.filter(r => !r.ok);
   const badge = $('#check-status');
   badge.textContent = failed.length ? '自檢失敗 ' + failed.length + '/' + results.length : '自檢全部通過 ' + results.length + '/' + results.length;
@@ -7209,7 +8007,24 @@ function runSelfCheck(){
   return failed.length === 0;
 }
 
+function syncSceneButton(){
+  const btn = $('#btn-scene');
+  if(!btn || !APP.engine) return;
+  const onSurface = APP.engine.sceneMode === 'surface';
+  btn.textContent = onSurface ? '返回水下' : '海面場景';
+  btn.classList.toggle('on', onSurface);
+}
+
 function bindUI(){
+  $('#btn-scene').addEventListener('click', () => {
+    const want = APP.engine.sceneMode === 'surface' ? 'underwater' : 'surface';
+    if(!APP.engine.setSceneMode(want)){
+      flashInteractMsg('奇景進行中，暫時無法切換至海面場景');
+      return;
+    }
+    syncSceneButton();
+    flashInteractMsg(want === 'surface' ? '已切換至海面船屋場景（與奇景獨立）' : '已返回水下海域');
+  });
   $('#btn-theme').addEventListener('click', () => {
     const next = themeNow() === 'light' ? 'dark' : 'light';
     setTheme(next, true);
@@ -7445,7 +8260,10 @@ function bindUI(){
       APP.pearlConfirm = true;
       renderPearlBar();
       flashInteractMsg('請在下方確認是否使用奇蹟珍珠');
-    }else if(res.type === 'water') flashInteractMsg('已投下微光飼料並引導潛水員');
+    }else if(res.type === 'surface_boat') flashInteractMsg('拖船鳴笛並冒出一陣白色蒸氣！');
+    else if(res.type === 'surface_house') flashInteractMsg('海面上的小花園與小屋正隨浪輕輕搖晃');
+    else if(res.type === 'surface_water') flashInteractMsg('海面泛起一圈波紋');
+    else if(res.type === 'water') flashInteractMsg('已投下微光飼料並引導潛水員');
   });
 
   for(const id of ['total','mastered','reviewed','points']){
@@ -7525,7 +8343,7 @@ function boot(){
   reloadReal();
 }
 
-window.OceanApp = { ExamReviewAdapter, SimAdapter, RewardEngine, OceanLedgerStore, createEmptyLedger, normalizeLedger, ledgerTotals, selectPrimaryFeedback, ZONE_DEFS, deriveUnlockedZones, computeZoneStates, SELF_MASTERED_DAILY_CAP, makeGiftCode, redeemGiftCode, SWIM_TYPES, swimTypeOf, wildSpawnSpecs, effectiveProgress, speciesStatus, deriveUnlockedSpecies, deriveUnlockedFormations, exhibitLimitOf, normalizeExhibit, barracudaCountOf, farShoalCountOf, formationWeights, pickFormation, boidsForces, clientToLogical, hitInteractiveVisitor, easeInOutCubic, runSelfCheck, metrics: currentMetrics };
+window.OceanApp = { ExamReviewAdapter, SimAdapter, RewardEngine, OceanLedgerStore, createEmptyLedger, normalizeLedger, ledgerTotals, selectPrimaryFeedback, ZONE_DEFS, deriveUnlockedZones, computeZoneStates, SELF_MASTERED_DAILY_CAP, makeGiftCode, redeemGiftCode, SWIM_TYPES, swimTypeOf, wildSpawnSpecs, effectiveProgress, speciesStatus, deriveUnlockedSpecies, deriveUnlockedFormations, exhibitLimitOf, normalizeExhibit, barracudaCountOf, farShoalCountOf, formationWeights, pickFormation, boidsForces, clientToLogical, hitInteractiveVisitor, easeInOutCubic, SURFACE_SCENE_CFG, runSelfCheck, metrics: currentMetrics };
 boot();
 })();
 </script>
