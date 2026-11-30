@@ -24,6 +24,7 @@ html{scroll-padding-top:env(safe-area-inset-top,0px)}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;overscroll-behavior-y:none}
 #app{max-width:720px;margin:0 auto;padding:16px 16px 64px}
+.scene{display:block;width:100%;height:auto;margin:0 0 12px;border:1px solid var(--line);border-radius:10px;image-rendering:pixelated;image-rendering:crisp-edges}
 
 /* 標題列：標題靠左撐開，按鈕與切換鈕靠右 */
 header{display:flex;align-items:center;gap:8px;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--line)}
@@ -221,6 +222,9 @@ details.ch>summary{color:var(--text)}
 .row .ra .ghost:hover{border-color:var(--accent)}
 .row .ra .dng:hover,.row .ra .cf{color:var(--danger);border-color:var(--danger)}
 .row .ra .cf{font-weight:600}
+.up-btn{position:fixed;right:16px;bottom:calc(72px + env(safe-area-inset-bottom,0px));z-index:7;width:40px;height:40px;padding:0;border-radius:20px;font-size:18px;line-height:1;box-shadow:0 3px 12px rgba(0,0,0,.25)}
+.up-diver{position:fixed;right:22px;bottom:calc(114px + env(safe-area-inset-bottom,0px));z-index:7;width:27px;height:42px;cursor:pointer;image-rendering:pixelated;image-rendering:crisp-edges;filter:drop-shadow(0 0 3px var(--accent))}
+.back-pos-btn{position:fixed;right:64px;bottom:calc(76px + env(safe-area-inset-bottom,0px));z-index:7;height:32px;padding:0 12px;border-radius:16px;font-size:12px;font-weight:600;background:var(--accent);color:#fff;border-color:var(--accent);box-shadow:0 3px 12px rgba(0,0,0,.25)}
 @media (pointer:coarse){.row .ra .ghost,.bk-bar button,.bk-bar select,.bk-pg button{min-height:40px}}
 </style>
 </head>
@@ -628,6 +632,1521 @@ function setTheme(t,persist){
   document.documentElement.setAttribute('data-theme',t);
   if(persist){try{localStorage.setItem(THEME_KEY,t)}catch(e){msg('無法記住主題設定（瀏覽器禁止本機儲存），重新整理後會恢復',true)}}
 }
+
+function buildHumpbackBreach(scaleMul){
+  const BAYER4 = [[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]];
+  const bayer01 = (x, y) => (BAYER4[((y % 4) + 4) % 4][((x % 4) + 4) % 4] + 0.5) / 16;
+  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smoothstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
+  const createGrid = (w, h) => ({
+    w, h,
+    ch: new Array(w * h).fill('.'),
+    z: new Float32Array(w * h).fill(-1e9),
+    part: new Uint8Array(w * h)
+  });
+  const plotPixel = (g, x, y, z, ch, partId) => {
+    const ix = Math.round(x), iy = Math.round(y);
+    if(ix < 1 || ix >= g.w - 1 || iy < 1 || iy >= g.h - 1) return;
+    const idx = iy * g.w + ix;
+    if(z >= g.z[idx]){ g.z[idx] = z; g.ch[idx] = ch; g.part[idx] = partId; }
+  };
+  const finalizeGrid = g => {
+    const { w, h, ch, part, z } = g;
+    const out = ch.slice();
+    for(let y = 1; y < h - 1; y++){
+      for(let x = 1; x < w - 1; x++){
+        const idx = y * w + x;
+        if(part[idx] !== 3) continue;
+        if((part[idx - w] === 1 && z[idx] > z[idx - w] + 0.3) ||
+           (part[idx + w] === 1 && z[idx] > z[idx + w] + 0.3) ||
+           (part[idx - 1] === 1 && z[idx] > z[idx - 1] + 0.3) ||
+           (part[idx + 1] === 1 && z[idx] > z[idx + 1] + 0.3)){
+          out[idx] = ch[idx] === 'w' ? 'l' : 'd';
+        }
+      }
+    }
+    const finalArr = out.slice();
+    for(let y = 0; y < h; y++){
+      for(let x = 0; x < w; x++){
+        const idx = y * w + x;
+        if(out[idx] !== '.') continue;
+        if((x > 0 && out[idx - 1] !== '.') || (x < w - 1 && out[idx + 1] !== '.') ||
+           (y > 0 && out[idx - w] !== '.') || (y < h - 1 && out[idx + w] !== '.')){
+          finalArr[idx] = 'd';
+        }
+      }
+    }
+    const rows = [];
+    for(let y = 0; y < h; y++) rows.push(finalArr.slice(y * w, (y + 1) * w).join(''));
+    return rows;
+  };
+  const evalCubic = (p0, p1, p2, p3, t) => {
+    const mt = 1 - t, mt2 = mt * mt, t2 = t * t;
+    const x = mt2 * mt * p0[0] + 3 * mt2 * t * p1[0] + 3 * mt * t2 * p2[0] + t2 * t * p3[0];
+    const y = mt2 * mt * p0[1] + 3 * mt2 * t * p1[1] + 3 * mt * t2 * p2[1] + t2 * t * p3[1];
+    const dx = 3 * mt2 * (p1[0] - p0[0]) + 6 * mt * t * (p2[0] - p1[0]) + 3 * t2 * (p3[0] - p2[0]);
+    const dy = 3 * mt2 * (p1[1] - p0[1]) + 6 * mt * t * (p2[1] - p1[1]) + 3 * t2 * (p3[1] - p2[1]);
+    const len = Math.hypot(dx, dy) || 1;
+    return { x, y, tx: dx / len, ty: dy / len };
+  };
+  const bodyProfile = (u, sc) => {
+    let rTop = 1.2;
+    if(u < 0.27) rTop = 0.7 + 4.3 * Math.pow(u / 0.27, 0.72);
+    else if(u < 0.56){ const k = (u - 0.27) / 0.29; rTop = 5.0 + 0.55 * Math.sin(k * Math.PI) - 0.55 * k; }
+    else if(u < 0.895) rTop = lerp(4.45, 1.25, Math.pow((u - 0.56) / 0.335, 0.92));
+
+    let tubercle = 0;
+    const knobUs = [0.045, 0.088, 0.132, 0.176, 0.215];
+    for(let i = 0; i < knobUs.length; i++){
+      const d = (u - knobUs[i]) / 0.014;
+      tubercle += 0.68 * Math.exp(-d * d);
+    }
+    let dorsalFin = 0;
+    if(u >= 0.615 && u <= 0.72){
+      const kf = (u - 0.615) / 0.105;
+      dorsalFin = Math.sin(clamp(kf, 0, 1) * Math.PI) * 0.605 + Math.exp(-Math.pow((kf - 0.66) / 0.16, 2)) * 2.15;
+    }
+    const pedKeel = (u > 0.76 && u < 0.86) ? 0.45 * Math.pow(Math.sin(((u - 0.76) / 0.10) * Math.PI * 3), 2) : 0;
+
+    let rBot = 1.2;
+    if(u < 0.27) rBot = 0.85 + 5.75 * Math.pow(u / 0.27, 0.64);
+    else if(u < 0.54) rBot = 6.6 - 1.15 * Math.pow((u - 0.27) / 0.27, 1.3);
+    else if(u < 0.895) rBot = lerp(5.45, 1.25, Math.pow((u - 0.54) / 0.355, 0.86));
+
+    let rWidth = 1.15;
+    if(u < 0.25) rWidth = 0.9 + 5.1 * Math.pow(u / 0.25, 0.68);
+    else if(u < 0.58) rWidth = 6.0 - 1.45 * Math.pow((u - 0.25) / 0.33, 1.2);
+    else rWidth = lerp(4.55, 1.15, Math.pow(clamp((u - 0.58) / 0.315, 0, 1), 0.9));
+
+    return { rTop: (rTop + tubercle + pedKeel) * sc, dorsalFin: dorsalFin * sc, rBot: rBot * sc, rWidth: rWidth * sc, tubercle };
+  };
+  const rasterizeFlipper = (grid, root, basis, cfg, side, sc, partId) => {
+    const { et, D, L } = basis;
+    const len = cfg.len * sc;
+    const ax = cfg.sweepBack * et[0] + cfg.lift * D[0] + (side * cfg.spread) * L[0];
+    const ay = cfg.sweepBack * et[1] + cfg.lift * D[1] + (side * cfg.spread) * L[1];
+    const az = cfg.sweepBack * et[2] + cfg.lift * D[2] + (side * cfg.spread) * L[2];
+    const alen = Math.hypot(ax, ay, az) || 1;
+    const U = [ax / alen, ay / alen, az / alen];
+
+    const cx0 = -et[0] * 0.82 + D[0] * 0.32 + L[0] * (side * 0.12);
+    const cy0 = -et[1] * 0.82 + D[1] * 0.32 + L[1] * (side * 0.12);
+    const cz0 = -et[2] * 0.82 + D[2] * 0.32 + L[2] * (side * 0.12);
+    const dotCU = cx0 * U[0] + cy0 * U[1] + cz0 * U[2];
+    const vx = cx0 - dotCU * U[0], vy = cy0 - dotCU * U[1], vz = cz0 - dotCU * U[2];
+    const vlen = Math.hypot(vx, vy, vz) || 1;
+    const C = [vx / vlen, vy / vlen, vz / vlen];
+
+    const nz = U[0] * C[1] - U[1] * C[0];
+    const nx = U[1] * C[2] - U[2] * C[1];
+    const ny = U[2] * C[0] - U[0] * C[2];
+    const underSign = (-(nx * D[0] + ny * D[1] + nz * D[2])) >= 0 ? 1 : -1;
+    const showUnderside = cfg.forceUnderside !== undefined ? cfg.forceUnderside : (nz * underSign > -0.18);
+
+    const bendAmp = (cfg.bend || 0.22) * len;
+    const stepsT = 110;
+    const knobTs = [0.21, 0.44, 0.66, 0.84];
+    for(let i = 0; i <= stepsT; i++){
+      const t = i / stepsT;
+      const bow = Math.sin(t * Math.PI) * bendAmp - Math.sin(t * Math.PI * 2) * (bendAmp * 0.14);
+      const px0 = root[0] + U[0] * (t * len) + C[0] * bow;
+      const py0 = root[1] + U[1] * (t * len) + C[1] * bow;
+      const pz0 = root[2] + U[2] * (t * len) + C[2] * bow;
+      const baseHalf = (1.65 * Math.sin(Math.pow(t, 0.62) * Math.PI) + 1.05 * Math.pow(1 - t, 0.72) + 0.35) * sc;
+      let knob = 0;
+      for(let k = 0; k < knobTs.length; k++){
+        const dk = (t - knobTs[k]) / 0.052;
+        knob += 1.05 * Math.exp(-dk * dk) * sc;
+      }
+      const leadExtent = baseHalf * 0.92 + knob;
+      const trailExtent = baseHalf * 0.96;
+      const stepsW = Math.max(8, Math.ceil((leadExtent + trailExtent) * 3.2));
+      for(let j = 0; j <= stepsW; j++){
+        const f = j / stepsW;
+        const off = lerp(-trailExtent, leadExtent, f);
+        const fx = px0 + C[0] * off;
+        const fy = py0 + C[1] * off;
+        const fz = pz0 + C[2] * off + (partId === 3 ? 0.8 : -0.4);
+        const dith = bayer01(Math.round(fx), Math.round(fy));
+        let col = 'w';
+        if(showUnderside){
+          if(f < 0.22) col = dith < 0.55 ? 'l' : 'w';
+          else if(t < 0.18 && f < 0.55) col = dith < 0.45 ? 'b' : 'l';
+          else if(f > 0.84 && knob > 0.45 * sc) col = dith < 0.28 ? 'b' : 'w';
+        }else{
+          const whiteBias = (1 - f) * 0.68 + t * 0.42 + (knob > 0.4 * sc && f > 0.72 ? 0.55 : 0);
+          if(f > 0.78 && knob > 0.32 * sc) col = dith < 0.25 ? 'b' : 'w';
+          else if(whiteBias > 0.72 + dith * 0.24) col = 'w';
+          else if(whiteBias > 0.54 + dith * 0.22) col = 'l';
+          else if(whiteBias > 0.36 + dith * 0.20) col = 'b';
+          else col = (f > 0.55 && dith > 0.55) ? 's' : 'm';
+        }
+        plotPixel(grid, fx, fy, fz, col, partId);
+      }
+    }
+  };
+  const rasterizeFlukes = (grid, tailPos, basis, spanPx, tailBankRad, sc, tailPitchRad) => {
+    const { et, D, L } = basis;
+    const cp = Math.cos(tailPitchRad || 0), sp = Math.sin(tailPitchRad || 0);
+    const EAxis = [et[0] * cp + D[0] * sp, et[1] * cp + D[1] * sp, et[2] * cp + D[2] * sp];
+    const DAxis = [-et[0] * sp + D[0] * cp, -et[1] * sp + D[1] * cp, -et[2] * sp + D[2] * cp];
+    const cb = Math.cos(tailBankRad), sb = Math.sin(tailBankRad);
+    const WAxis = [L[0] * cb + DAxis[0] * sb, L[1] * cb + DAxis[1] * sb, L[2] * cb + DAxis[2] * sb];
+    const NAxis = [-L[0] * sb + DAxis[0] * cb, -L[1] * sb + DAxis[1] * cb, -L[2] * sb + DAxis[2] * cb];
+    const viewUnder = NAxis[2] < 0.12;
+    const halfSpan = spanPx * 0.5 * sc;
+    for(const side of [-1, 1]){
+      const stepsS = 54;
+      for(let i = 0; i <= stepsS; i++){
+        const s = i / stepsS;
+        const leadBack = (1.6 * s + 5.8 * Math.pow(s, 1.55)) * sc;
+        const notchDepth = 2.6 * Math.exp(-Math.pow(s / 0.14, 2)) * sc;
+        const bellyCurve = 5.4 * Math.sin(Math.pow(s, 0.72) * Math.PI) * sc;
+        const scallop = 0.65 * Math.pow(Math.sin(s * Math.PI * 5), 2) * sc;
+        const trailBack = (2.2 + 5.2 * Math.pow(s, 1.35) + bellyCurve - notchDepth + scallop) * sc;
+        if(trailBack < leadBack - 0.2) continue;
+        const lat = side * s * halfSpan;
+        const stepsB = Math.max(5, Math.ceil((trailBack - leadBack) * 2.6));
+        for(let j = 0; j <= stepsB; j++){
+          const fb = j / stepsB;
+          const back = lerp(leadBack, trailBack, fb);
+          const fx = tailPos[0] + EAxis[0] * back + WAxis[0] * lat;
+          const fy = tailPos[1] + EAxis[1] * back + WAxis[1] * lat;
+          const fz = tailPos[2] + EAxis[2] * back + WAxis[2] * lat + (side > 0 ? 0.15 : -0.15);
+          const dith = bayer01(Math.round(fx), Math.round(fy));
+          let col = 'm';
+          if(viewUnder){
+            const whiteZone = (fb > 0.32 && s > 0.18 && s < 0.88) || fb > 0.72;
+            if(whiteZone && dith < 0.68) col = 'w';
+            else if(fb > 0.24 && dith < 0.75) col = 'l';
+            else if(dith < 0.55) col = 'b';
+          }else{
+            if(fb > 0.80 && s > 0.16 && dith < 0.55) col = 'l';
+            else if(fb > 0.72 && dith < 0.4) col = 'b';
+            else if(fb < 0.35 && dith > 0.5) col = 's';
+          }
+          plotPixel(grid, fx, fy, fz, col, 4);
+        }
+      }
+    }
+  };
+  const rasterizeWhalePose = spec => {
+    const { w, h, spine, dorsalSign, rollDeg, scale, flipNear, flipFar, tailSpan, tailBankDeg, tailPitchDeg } = spec;
+    const grid = createGrid(w, h);
+    const roll = (rollDeg * Math.PI) / 180;
+    const cR = Math.cos(roll), sR = Math.sin(roll);
+    const lx = -0.45, ly = -0.72, lz = 0.53;
+    const getBasis = sample => {
+      const et = [sample.tx, sample.ty, 0];
+      const eu = dorsalSign > 0 ? [sample.ty, -sample.tx, 0] : [-sample.ty, sample.tx, 0];
+      return { et, eu, D: [eu[0] * cR, eu[1] * cR, -sR], L: [eu[0] * sR, eu[1] * sR, cR] };
+    };
+    const stepsU = 340, stepsTheta = 104;
+    for(let i = 0; i <= stepsU; i++){
+      const u = (i / stepsU) * 0.898;
+      const sp = evalCubic(spine[0], spine[1], spine[2], spine[3], u);
+      const { D, L } = getBasis(sp);
+      const prof = bodyProfile(u, scale);
+      for(let j = 0; j < stepsTheta; j++){
+        const theta = (j / stepsTheta) * Math.PI * 2 - Math.PI;
+        const cT = Math.cos(theta), sT = Math.sin(theta);
+        const finFactor = cT > 0 ? Math.exp(-Math.pow(theta / 0.24, 2)) : 0;
+        const rVert = cT >= 0 ? (prof.rTop + prof.dorsalFin * finFactor) : prof.rBot;
+        const localD = rVert * cT, localL = prof.rWidth * sT;
+        const px = sp.x + D[0] * localD + L[0] * localL;
+        const py = sp.y + D[1] * localD + L[1] * localL;
+        const pz = D[2] * localD + L[2] * localL;
+        const nD = cT / Math.max(0.5, rVert), nL = sT / Math.max(0.5, prof.rWidth);
+        let nx = D[0] * nD + L[0] * nL, ny = D[1] * nD + L[1] * nL, nz = D[2] * nD + L[2] * nL;
+        const nLen = Math.hypot(nx, ny, nz) || 1;
+        nx /= nLen; ny /= nLen; nz /= nLen;
+        if(nz < -0.18) continue;
+
+        const dith = bayer01(Math.round(px), Math.round(py));
+        const absT = Math.abs(theta);
+        const mouthTheta = 1.56 - 0.14 * Math.sin(clamp(u / 0.23, 0, 1) * Math.PI) + (u > 0.19 ? (u - 0.19) * 3.2 : 0);
+        const isLowerJaw = u < 0.245 && absT > mouthTheta;
+        const isMouthLine = u >= 0.012 && u <= 0.238 && Math.abs(absT - mouthTheta) < 0.11;
+        const pleatBoundary = u < 0.245 ? mouthTheta + 0.08 : lerp(1.66, 2.38, smoothstep(0.245, 0.50, u));
+        const isPleatZone = u >= 0.055 && u <= 0.505 && absT > pleatBoundary;
+        const flankWave = 1.98 - 0.52 * Math.exp(-Math.pow((u - 0.495) / 0.105, 2)) + 0.16 * Math.sin(u * 68) + 0.11 * Math.cos(u * 114);
+        const isMottledBelly = u >= 0.34 && u <= 0.64 && absT > flankWave;
+        const isEye = Math.abs(u - 0.226) < 0.011 && Math.abs(absT - 1.44) < 0.13 && nz > 0.2;
+        const isTubercle = u < 0.23 && absT < 0.58 && prof.tubercle > 0.36;
+        const light = nx * lx + ny * ly + nz * lz;
+
+        let col = 'm';
+        if(isEye || isMouthLine) col = 'd';
+        else if(isPleatZone){
+          const gp = (Math.PI - absT) * 7.8;
+          if(gp - Math.floor(gp) < 0.32) col = light < -0.15 ? 'b' : 'l';
+          else col = (light < -0.32 && dith < 0.5) ? 'l' : 'w';
+        }else if(isLowerJaw) col = (dith < 0.14 && absT < mouthTheta + 0.35) ? 'l' : 'w';
+        else if(isMottledBelly){
+          const ed = absT - flankWave;
+          if(ed > 0.28) col = (light < -0.25 && dith < 0.45) ? 'l' : 'w';
+          else if(ed > 0.12) col = dith < 0.58 ? 'w' : 'l';
+          else col = dith < 0.52 ? 'b' : 'l';
+        }else if(isTubercle) col = dith < 0.55 ? 'b' : 's';
+        else{
+          if(u > 0.62 && u < 0.72 && finFactor > 0.45) col = light > 0.05 ? 's' : 'm';
+          else if(light > 0.32 + dith * 0.26) col = 's';
+          else if(light < -0.42 - dith * 0.22) col = 'd';
+          else if(u > 0.72 && absT > 2.25 && dith < 0.35) col = 'b';
+        }
+        plotPixel(grid, px, py, pz, col, 1);
+      }
+    }
+    const shSample = evalCubic(spine[0], spine[1], spine[2], spine[3], 0.305);
+    const shBasis = getBasis(shSample);
+    const shProf = bodyProfile(0.305, scale);
+    const farRoot = [
+      shSample.x - shBasis.D[0] * (shProf.rBot * 0.42) - shBasis.L[0] * (shProf.rWidth * 0.72),
+      shSample.y - shBasis.D[1] * (shProf.rBot * 0.42) - shBasis.L[1] * (shProf.rWidth * 0.72),
+      -shBasis.D[2] * (shProf.rBot * 0.42) - shBasis.L[2] * (shProf.rWidth * 0.72)
+    ];
+    const nearRoot = [
+      shSample.x - shBasis.D[0] * (shProf.rBot * 0.42) + shBasis.L[0] * (shProf.rWidth * 0.72),
+      shSample.y - shBasis.D[1] * (shProf.rBot * 0.42) + shBasis.L[1] * (shProf.rWidth * 0.72),
+      -shBasis.D[2] * (shProf.rBot * 0.42) + shBasis.L[2] * (shProf.rWidth * 0.72)
+    ];
+    rasterizeFlipper(grid, farRoot, shBasis, flipFar, -1, scale, 2);
+    rasterizeFlipper(grid, nearRoot, shBasis, flipNear, +1, scale, 3);
+    const tailSample = evalCubic(spine[0], spine[1], spine[2], spine[3], 0.888);
+    rasterizeFlukes(grid, [tailSample.x, tailSample.y, 0], getBasis(tailSample), tailSpan, (tailBankDeg * Math.PI) / 180, scale, ((tailPitchDeg || 0) * Math.PI) / 180);
+    return finalizeGrid(grid);
+  };
+  const measureBBox = mat => {
+    let minX = 1e9, maxX = -1, minY = 1e9, maxY = -1;
+    for(let r = 0; r < mat.length; r++){
+      const row = mat[r];
+      for(let c = 0; c < row.length; c++){
+        if(row[c] !== '.'){
+          if(c < minX) minX = c;
+          if(c > maxX) maxX = c;
+          if(r < minY) minY = r;
+          if(r > maxY) maxY = r;
+        }
+      }
+    }
+    return maxY < minY ? { minX:0, maxX:0, minY:0, maxY:0, w:0, h:0 } : { minX, maxX, minY, maxY, w: maxX - minX + 1, h: maxY - minY + 1 };
+  };
+  const POSES = {
+    launch: {
+      scale: 0.92, dorsalSign: -1, rollDeg: 0,
+      spine: [[60, 12], [47, 30], [34, 48], [21, 66]],
+      flipNear: { len: 22.5, sweepBack: 0.86, spread: 0.22, lift: -0.44, bend: 0.17, forceUnderside: false },
+      flipFar:  { len: 21.0, sweepBack: 0.72, spread: 0.28, lift: -0.62, bend: 0.16, forceUnderside: true },
+      tailSpan: 20.5, tailBankDeg: 54
+    },
+    twist: {
+      scale: 0.92, dorsalSign: -1, rollDeg: 46,
+      spine: [[63, 14], [46, 23], [31, 41], [19, 64]],
+      flipNear: { len: 23.5, sweepBack: 0.42, spread: 0.84, lift: -0.32, bend: 0.22, forceUnderside: true },
+      flipFar:  { len: 21.5, sweepBack: 0.62, spread: 0.72, lift: -0.18, bend: 0.18, forceUnderside: true },
+      tailSpan: 21.5, tailBankDeg: 38
+    },
+    apex: {
+      scale: 0.92, dorsalSign: -1, rollDeg: 105,
+      spine: [[64, 24], [51, 14], [28, 22], [17, 57]],
+      flipNear: { len: 24.0, sweepBack: 0.14, spread: 0.97, lift: -0.15, bend: 0.24, forceUnderside: true },
+      flipFar:  { len: 23.0, sweepBack: 0.26, spread: 0.95, lift: -0.12, bend: 0.22, forceUnderside: true },
+      tailSpan: 22.5, tailBankDeg: 16
+    },
+    slam: {
+      scale: 0.92, dorsalSign: -1, rollDeg: 132,
+      spine: [[65.0, 36.0], [49.6, 28.5], [29.9, 27.5], [17.0, 39.5]],
+      flipNear: { len: 23.8, sweepBack: 0.21, spread: 0.93, lift: -0.28, bend: 0.23, forceUnderside: true },
+      flipFar:  { len: 22.8, sweepBack: 0.35, spread: 0.88, lift: -0.23, bend: 0.21, forceUnderside: true },
+      tailSpan: 22.3, tailBankDeg: 24
+    }
+  };
+  const buildBreachSpecAt = (uNorm, mul) => {
+    const p = clamp(uNorm, 0, 1);
+    const keys = ['launch', 'twist', 'apex', 'slam'];
+    const scaled = p * (keys.length - 1);
+    const idx = Math.min(keys.length - 2, Math.floor(scaled));
+    const localT = smoothstep(0, 1, scaled - idx);
+    const a = POSES[keys[idx]], b = POSES[keys[idx + 1]];
+    const w = Math.max(64, Math.round((84 * mul) / 2) * 2);
+    const h = Math.max(58, Math.round((76 * mul) / 2) * 2);
+    const iFlip = (fa, fb) => ({
+      len: lerp(fa.len, fb.len, localT),
+      sweepBack: lerp(fa.sweepBack, fb.sweepBack, localT),
+      spread: lerp(fa.spread, fb.spread, localT),
+      lift: lerp(fa.lift, fb.lift, localT),
+      bend: lerp(fa.bend, fb.bend, localT),
+      forceUnderside: localT < 0.35 && idx === 0 ? fa.forceUnderside : true
+    });
+    return {
+      w, h,
+      scale: lerp(a.scale, b.scale, localT) * mul,
+      dorsalSign: -1,
+      rollDeg: lerp(a.rollDeg, b.rollDeg, localT),
+      spine: a.spine.map((pt, i) => [lerp(pt[0], b.spine[i][0], localT) * mul, lerp(pt[1], b.spine[i][1], localT) * mul]),
+      flipNear: iFlip(a.flipNear, b.flipNear),
+      flipFar: iFlip(a.flipFar, b.flipFar),
+      tailSpan: lerp(a.tailSpan, b.tailSpan, localT),
+      tailBankDeg: lerp(a.tailBankDeg, b.tailBankDeg, localT)
+    };
+  };
+  const frames = [], boxes = [];
+  for(let i = 0; i < 16; i++){
+    const mat = rasterizeWhalePose(buildBreachSpecAt(i / 15, scaleMul));
+    frames.push(mat);
+    boxes.push(measureBBox(mat));
+  }
+  let lo = 1e9, hi = -1;
+  for(const b of boxes){
+    if(!b.w) continue;
+    if(b.minX < lo) lo = b.minX;
+    if(b.maxX > hi) hi = b.maxX;
+  }
+  return { frames, boxes, cx: (lo + hi) / 2 };
+}
+
+const SCENE=(()=>{
+  const W = 320, H = 128, SEA_Y = 96, ROPE_SAG = 2, LIFT = 6, GARDEN_W = 25;
+  const BOAT = { x: 152, yOffset: 3, scale: 1.6 };
+  const HOUSE = { x: 223, yOffset: 7, scale: 1.3 };
+  const hash01 = seed => {
+    const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453;
+    return x - Math.floor(x);
+  };
+  const easeInOutCubic = t => {
+    const c = Math.max(0, Math.min(1, t));
+    return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
+  };
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+  const stars = Array.from({ length: 24 }, (_, i) => ({
+    x: Math.round(hash01(i * 41 + 3) * (W - 6)) + 3,
+    y: Math.round(hash01(i * 43 + 7) * 76) + 4,
+    p: i * 0.9
+  }));
+  const gulls = [
+    { x: 46,  y: 26, vx: 11,  phase: 0.2, rate: 4.8 },
+    { x: 112, y: 38, vx: 8.5, phase: 2.1, rate: 4.2 },
+    { x: 218, y: 22, vx: -9.5, phase: 4.0, rate: 4.5 },
+    { x: 274, y: 46, vx: 7.2, phase: 5.3, rate: 3.9 }
+  ];
+  const whale = { phase: 'wait', timer: 0, waitDur: 2.5, x: 68, y: SEA_Y, scale: 1, dir: 1, spoutAcc: 0 };
+  const smokes = [];
+  const spout = [];
+  const FLIP_MS = 300000;
+  const BREACH_SC = 0.5, BREACH_K = BREACH_SC / 2.85, BREACH_WL = SEA_Y + 3;
+  const BREACH_END = 6.45, BREACH_CHECK = 60, BREACH_CHANCE = 0.01;
+  const BREACH_PAL = { d: '#1a232b', m: '#2f3f4e', s: '#4f6578', b: '#788fa1', l: '#b2c5d2', w: '#eef6fa' };
+  let breach = null, breachPending = false, breachAcc = 0, breachSprites = null;
+  const TICKET_KEY = 'exam-breach-tickets', TICKET_VER_KEY = 'exam-breach-tickets-v2';
+  let tickets = 0, onTicket = null, onBreachEnd = null;
+  try{
+    if(!localStorage.getItem(TICKET_VER_KEY)){
+      localStorage.removeItem(TICKET_KEY);
+      localStorage.setItem(TICKET_VER_KEY, '1');
+    }
+    tickets = Math.min(1, Math.max(0, parseInt(localStorage.getItem(TICKET_KEY), 10) || 0));
+  }catch(e){}
+
+  function setTickets(n){
+    tickets = Math.min(1, Math.max(0, n));
+    try{ localStorage.setItem(TICKET_KEY, String(tickets)); }
+    catch(e){ msg('無法記住大翅鯨兌換券（瀏覽器禁止本機儲存），重新整理後會消失', true); }
+    if(onTicket) onTicket(tickets);
+  }
+  const canRedeem = () => tickets > 0 && !breach && !breachPending && !calm.matches;
+  function redeem(){
+    if(!canRedeem()) return false;
+    setTickets(tickets - 1);
+    breachPending = true;
+    return true;
+  }
+  let appTheme = themeNow();
+  let mode = (hr => hr >= 6 && hr < 18 ? 'light' : 'dark')(new Date().getHours());
+  let nextFlip = Date.now() + FLIP_MS;
+  let canvas = null, ctx = null, time = 0, smokeAcc = 0, raf = 0, last = 0;
+
+  function breachSpeedAt(t){
+    const cutT = 2.33;
+    if(t >= cutT) return 1.0;
+    const slowStart = Math.min(1.25, cutT - 0.35);
+    let apex = 1.0;
+    if(t > slowStart && t < cutT){
+      const u = (t - slowStart) / Math.max(0.05, cutT - slowStart);
+      apex = 1 - 0.30 * Math.sin(Math.pow(u, 1.25) * Math.PI);
+    }
+    let spd = Math.max(0.08, 0.60 * apex);
+    if(t > cutT - 0.16){
+      const s = Math.max(0, Math.min(1, (t - (cutT - 0.16)) / 0.16));
+      spd = spd + (1.0 - spd) * (s * s * (3 - 2 * s));
+    }
+    return spd;
+  }
+
+  function breachAt(t){
+    const frames = breachSprites.frames, boxes = breachSprites.boxes;
+    const wl = BREACH_WL, K = BREACH_K;
+    const hMul = 2.09 * K, wMul = 2.13 * K;
+    const apexBox = boxes[Math.round((frames.length - 1) * 0.68)];
+    const slamIdx = frames.length - 1;
+    const slamBox = boxes[slamIdx];
+    const apexWy = Math.round(wl - apexBox.minY - Math.round(0.55 * apexBox.h));
+    const startWy = Math.round(wl - apexBox.minY - apexBox.h * 0.08);
+    const slamHoldWy = Math.round(wl - slamBox.minY - Math.max(2, slamBox.h * 0.55 * 0.72));
+    const submergedWy = Math.round(wl - slamBox.minY + 2);
+
+    let whaleVisible = false, frameIdx = 0, shift = -18 * K, wy = startWy;
+    if(t >= 0.60 && t <= 3.10){
+      const u = Math.max(0, Math.min(1, (t - 0.60) / 2.50));
+      whaleVisible = true;
+      frameIdx = Math.min(frames.length - 1, Math.floor(u * frames.length));
+      shift = (u * 36 - 18) * K;
+      if(u < 0.62){
+        const k = u / 0.62;
+        wy = Math.round(startWy + (apexWy - startWy) * Math.sin(k * Math.PI * 0.5));
+      }else{
+        const k = (u - 0.62) / 0.38;
+        wy = Math.round(apexWy + (slamHoldWy - apexWy) * (k * k));
+      }
+    }else if(t > 3.10 && t <= 3.85){
+      const pu = Math.max(0, Math.min(1, (t - 3.10) / 0.75));
+      whaleVisible = true;
+      frameIdx = slamIdx;
+      shift = (18 + pu * 5) * K;
+      wy = Math.round(slamHoldWy + (submergedWy - slamHoldWy) * (pu * pu));
+    }
+
+    const impT = t - 3.25;
+    const splashActive = t >= 3.25 && t <= BREACH_END;
+    let peak = 0;
+    if(splashActive){
+      const eo = x => 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3);
+      if(impT < 0.36) peak = 44 * hMul * eo(impT / 0.36);
+      else if(impT < 1.05) peak = (44 - ((impT - 0.36) / 0.69) * 5) * hMul;
+      else if(impT < 2.95){
+        const u = (impT - 1.05) / 1.90;
+        peak = Math.max(0, 39 * hMul * (1 - u * u));
+      }
+      peak = Math.min(wl - 6, peak);
+    }
+    const boil = t < 1.15 ? (t < 0.60 ? (t / 0.60) : Math.max(0, 1 - (t - 0.60) / 0.55)) : 0;
+    return { whaleVisible, frameIdx, shift, wy, splashActive, impT, peak, boil, hMul, wMul };
+  }
+
+  function startBreach(){
+    if(!breachSprites) breachSprites = buildHumpbackBreach(BREACH_SC);
+    const drops = Array.from({ length: 30 }, (_, i) => {
+      const a = -Math.PI * (0.12 + hash01(i * 17 + 3) * 0.76);
+      const spd = 44 + hash01(i * 23 + 7) * 62;
+      return {
+        dx0: (hash01(i * 11 + 5) - 0.5) * 62,
+        vx: Math.cos(a) * spd * 0.72,
+        vy0: Math.sin(a) * spd,
+        delay: hash01(i * 29 + 1) * 0.26,
+        hi: i % 3 !== 0
+      };
+    });
+    const cols = Array.from({ length: 13 }, (_, i) => {
+      const u = (i - 6) / 6;
+      return {
+        dx: Math.round(u * 46),
+        w: 8 + (i % 2 === 0 ? 2 : 0),
+        hScale: (1 - 0.34 * u * u) * (0.86 + hash01(i * 31 + 2) * 0.22),
+        phase: i * 1.15
+      };
+    });
+    breach = { t: 0, dir: Math.random() < 0.5 ? 1 : -1, bx: Math.round(66 + Math.random() * 34), drops, cols };
+  }
+
+  function updateBreach(dt){
+    if(breach){
+      const n = Math.max(1, Math.ceil(dt / 0.05));
+      const sd = dt / n;
+      for(let k = 0; k < n; k++) breach.t += sd * breachSpeedAt(breach.t);
+      if(breach.t >= BREACH_END){
+        breach = null;
+        whale.timer = 0;
+        if(onBreachEnd) onBreachEnd();
+      }
+      return;
+    }
+    if(tickets < 1 && !breachPending){
+      breachAcc += dt;
+      if(breachAcc >= BREACH_CHECK){
+        breachAcc -= BREACH_CHECK;
+        if(Math.random() < BREACH_CHANCE) setTickets(1);
+      }
+    }
+    if(breachPending && whale.phase === 'wait'){
+      breachPending = false;
+      whale.timer = 0;
+      startBreach();
+    }
+  }
+
+  function drawBreachSprite(mat, ox, oy, flipX){
+    const w = mat[0].length;
+    for(let r = 0; r < mat.length; r++){
+      const row = mat[r];
+      for(let c = 0; c < w; c++){
+        const col = BREACH_PAL[row[c]];
+        if(!col) continue;
+        ctx.fillStyle = col;
+        ctx.fillRect(flipX ? ox + (w - 1 - c) : ox + c, oy + r, 1, 1);
+      }
+    }
+  }
+
+  function drawBreachFoam(mat, ox, oy, flipX, foamHi, foamMid){
+    const h = mat.length, w = mat[0].length;
+    const rAt = Math.round(BREACH_WL - oy);
+    if(rAt < 0 || rAt >= h) return;
+    let minX = 1e9, maxX = -1e9;
+    for(let dr = -2; dr <= 1; dr++){
+      const r = rAt + dr;
+      if(r < 0 || r >= h) continue;
+      const row = mat[r];
+      for(let c = 0; c < w; c++){
+        if(row[c] === '.') continue;
+        const px = flipX ? ox + (w - 1 - c) : ox + c;
+        if(px < minX) minX = px;
+        if(px > maxX) maxX = px;
+      }
+    }
+    if(maxX < minX) return;
+    const left = Math.max(0, minX - 2), right = Math.min(W, maxX + 3);
+    for(let x = left; x < right; x++){
+      ctx.fillStyle = foamMid;
+      ctx.fillRect(x, BREACH_WL, 1, 1);
+      if(x > left && x < right - 1){
+        ctx.fillStyle = foamHi;
+        ctx.fillRect(x, BREACH_WL - 1, 1, 1);
+      }
+    }
+  }
+
+  function drawBreach(isLight){
+    if(!breach) return;
+    const b = breach, wl = BREACH_WL, K = BREACH_K;
+    const tl = breachAt(b.t);
+    const foamHi = isLight ? '#eef6fa' : '#cdebf5';
+    const foamMid = isLight ? '#b2c5d2' : '#6fa4bc';
+    const launchX = Math.round(b.bx - b.dir * 16 * K);
+    const impactX = Math.round(b.bx + b.dir * 20 * K);
+
+    if(tl.boil > 0){
+      const bw = Math.round((16 + tl.boil * 28) * 2 * K);
+      ctx.fillStyle = foamMid;
+      ctx.fillRect(launchX - Math.floor(bw / 2), wl - 1, bw, 2);
+      ctx.fillStyle = foamHi;
+      ctx.fillRect(launchX - Math.floor(bw * 0.35), wl - 2, Math.round(bw * 0.7), 1);
+    }
+
+    if(tl.whaleVisible){
+      const mat = breachSprites.frames[tl.frameIdx];
+      const effW = mat[0].length;
+      const flip = b.dir < 0;
+      const cxm = flip ? effW - 1 - breachSprites.cx : breachSprites.cx;
+      const wx = Math.round(b.bx - cxm + b.dir * tl.shift);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, W, wl);
+      ctx.clip();
+      drawBreachSprite(mat, wx, tl.wy, flip);
+      ctx.restore();
+      drawBreachFoam(mat, wx, tl.wy, flip, foamHi, foamMid);
+    }
+
+    if(tl.splashActive){
+      const impT = tl.impT;
+      if(tl.peak > 1){
+        for(const col of b.cols){
+          const jitter = Math.round(Math.sin(time * 15 + col.phase));
+          const ch = Math.max(0, Math.min(wl - 4, Math.round(tl.peak * col.hScale) + jitter));
+          if(ch <= 0) continue;
+          const cw = Math.max(2, Math.round(col.w * 1.75 * K));
+          const cx = Math.max(0, Math.min(W - cw, Math.round(impactX + col.dx * tl.wMul - cw / 2)));
+          ctx.fillStyle = foamMid;
+          ctx.fillRect(cx, wl - ch, cw, ch + 1);
+          ctx.fillStyle = foamHi;
+          ctx.fillRect(cx, wl - ch - 1, Math.max(1, cw - 1), Math.max(1, Math.round(ch * 0.74)));
+        }
+      }
+      if(impT < 3.0){
+        for(const dr of b.drops){
+          const dtDrop = impT - dr.delay;
+          if(dtDrop <= 0) continue;
+          const px = Math.round(impactX + dr.dx0 * tl.wMul + dr.vx * tl.wMul * 0.85 * dtDrop);
+          const py = Math.round(wl - 1 + dr.vy0 * tl.hMul * 0.88 * dtDrop + 44 * tl.hMul * 0.82 * dtDrop * dtDrop);
+          if(py >= 0 && py <= wl && px >= 0 && px < W){
+            ctx.fillStyle = dr.hi ? foamHi : foamMid;
+            ctx.fillRect(px, py, 1, 1);
+          }
+        }
+      }
+      const ringFade = Math.max(0, 1 - impT / 3.15);
+      if(ringFade > 0.05){
+        const eo = 1 - Math.pow(1 - Math.min(1, impT / 2.2), 3);
+        const rw = Math.min(W - 4, Math.round((64 + eo * 68) * tl.wMul));
+        const rx = Math.max(2, Math.min(W - rw - 2, Math.round(impactX - rw / 2)));
+        ctx.fillStyle = foamMid;
+        ctx.fillRect(rx, wl, rw, 2);
+        const rw2 = Math.round(rw * 0.80);
+        ctx.fillStyle = foamHi;
+        ctx.fillRect(Math.max(2, Math.min(W - rw2 - 2, Math.round(impactX - rw2 / 2))), wl - 1, rw2, 1);
+      }
+    }
+  }
+
+  function syncMode(){
+    const t = themeNow();
+    const now = Date.now();
+    if(t !== appTheme){
+      appTheme = t;
+      mode = t;
+      nextFlip = now + FLIP_MS;
+    }else if(now >= nextFlip){
+      mode = mode === 'light' ? 'dark' : 'light';
+      nextFlip = now + FLIP_MS;
+    }
+  }
+
+  function layout(){
+    const bobBoat = Math.round(Math.sin(time * 1.9));
+    const bobHouse = Math.round(Math.sin(time * 1.9 - 0.8));
+    const bS = BOAT.scale;
+    const boatW = Math.round(40 * bS);
+    const boatY = SEA_Y + BOAT.yOffset + 3 + bobBoat;
+    const hS = HOUSE.scale;
+    const houseW = Math.round(32 * hS);
+    const houseH = Math.round(34 * hS);
+    const deckW = Math.round(10 * hS);
+    const platW = houseW + deckW + GARDEN_W + 6;
+    const platH = Math.max(5, Math.round(4.5 * hS));
+    const houseY = SEA_Y + HOUSE.yOffset + bobHouse;
+    return {
+      boat: { left: BOAT.x, y: boatY, w: boatW, sx: bS, sy: bS, hookX: BOAT.x + boatW, hookY: Math.round(boatY - Math.round(6 * bS)) },
+      house: { platLeft: HOUSE.x, y: houseY, platW, platH, houseW, houseH, deckW, gardenW: GARDEN_W, scale: hS, hookX: HOUSE.x, hookY: Math.round(houseY - Math.round(platH * 0.55)) }
+    };
+  }
+
+  function emitSmoke(){
+    const b = layout().boat;
+    if(smokes.length >= 28) smokes.shift();
+    smokes.push({
+      x: Math.round(b.left + 27.5 * b.sx) + (Math.random() - 0.5) * 2,
+      y: Math.round(b.y - 19 * b.sy),
+      vx: 4 + Math.random() * 3,
+      vy: -(8 + Math.random() * 4),
+      size: 2,
+      life: 0,
+      maxLife: 1.8 + Math.random() * 1.1
+    });
+  }
+
+  function update(dt){
+    updateBreach(dt);
+    smokeAcc += dt;
+    if(smokeAcc >= 0.42){
+      smokeAcc = 0;
+      emitSmoke();
+    }
+    for(let i = smokes.length - 1; i >= 0; i--){
+      const s = smokes[i];
+      s.life += dt;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      if(s.life >= s.maxLife || s.y < 2) smokes.splice(i, 1);
+    }
+
+    // 海鷗水平滑翔與邊界循環
+    for(const g of gulls){
+      g.x += g.vx * dt;
+      if(g.vx > 0 && g.x > W + 14){
+        g.x = -14;
+        g.y = 18 + Math.round(Math.random() * 38);
+      }else if(g.vx < 0 && g.x < -14){
+        g.x = W + 14;
+        g.y = 18 + Math.round(Math.random() * 38);
+      }
+    }
+
+    // 鯨魚露背與噴氣狀態機（wait -> rise -> blow -> dive）
+    const w = whale;
+    w.timer += dt;
+    if(w.phase === 'wait'){
+      if(w.timer >= w.waitDur && !breach){
+        w.phase = 'rise';
+        w.timer = 0;
+        const depth = Math.random();
+        w.y = Math.round(SEA_Y + depth * (H - SEA_Y - 16));
+        w.scale = Number((0.65 + depth * 0.85).toFixed(2));
+        w.x = w.y < SEA_Y + 9
+          ? Math.round(36 + Math.random() * 86)
+          : Math.round(38 + Math.random() * (W - 76));
+        w.dir = Math.random() < 0.5 ? 1 : -1;
+        w.spoutAcc = 0;
+      }
+    }else if(w.phase === 'rise'){
+      if(w.timer >= 1.2){
+        w.phase = 'blow';
+        w.timer = 0;
+        w.spoutAcc = 0;
+      }
+    }else if(w.phase === 'blow'){
+      w.spoutAcc += dt;
+      if(w.spoutAcc >= 0.08 && w.timer <= 1.35){
+        w.spoutAcc = 0;
+        const sc = w.scale || 1;
+        const blowX = w.x + w.dir * Math.round(6 * sc);
+        const blowY = w.y - Math.max(2, Math.round(4 * sc));
+        for(let side of [-1, 1]){
+          if(spout.length >= 40) spout.shift();
+          spout.push({
+            x: blowX,
+            y: blowY,
+            baseY: w.y,
+            sc,
+            vx: side * (5 + Math.random() * 7) * sc + (Math.random() - 0.5) * 2,
+            vy: -(28 + Math.random() * 14) * sc,
+            life: 0,
+            maxLife: 0.75 + Math.random() * 0.45,
+            size: (sc >= 1.05 || Math.random() < 0.45) ? 2 : 1
+          });
+        }
+      }
+      if(w.timer >= 1.9){
+        w.phase = 'dive';
+        w.timer = 0;
+      }
+    }else if(w.phase === 'dive'){
+      if(w.timer >= 1.4){
+        w.phase = 'wait';
+        w.timer = 0;
+        w.waitDur = 9 + Math.random() * 5;
+      }
+    }
+
+    // 噴氣水霧粒子拋物線下墜
+    for(let i = spout.length - 1; i >= 0; i--){
+      const p = spout[i];
+      p.life += dt;
+      p.vy += 42 * (p.sc || 1) * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      if(p.life >= p.maxLife || p.y > (p.baseY || SEA_Y) + 2){
+        spout.splice(i, 1);
+      }
+    }
+  }
+
+  function draw(){
+    syncMode();
+    const { boat: b, house: h } = layout();
+    const seaY = SEA_Y;
+    const isLight = mode === 'light';
+
+    if(isLight){
+      const sky = ['#7ebcd6', '#9dd0e4', '#bfe3ee', '#dcf2f6', '#eef9fa'];
+      const sh = Math.ceil(seaY / sky.length);
+      for(let i = 0; i < sky.length; i++){
+        ctx.fillStyle = sky[i];
+        ctx.fillRect(0, i * sh, W, sh + 1);
+      }
+      const cShift = (time * 2.2) % (W + 60);
+      ctx.fillStyle = '#f6fcfd';
+      [[34, 24, 34, 6], [136, 18, 42, 7], [238, 30, 30, 5]].forEach(([cx, cy, cw, ch]) => {
+        const x = Math.round(((cx + cShift) % (W + 60)) - 30);
+        ctx.fillRect(x, cy, cw, ch);
+        ctx.fillRect(x + 5, cy - 3, cw - 12, 3);
+      });
+    }else{
+      const sky = ['#091724', '#0e2235', '#153048', '#1d3f5b', '#28506d'];
+      const sh = Math.ceil(seaY / sky.length);
+      for(let i = 0; i < sky.length; i++){
+        ctx.fillStyle = sky[i];
+        ctx.fillRect(0, i * sh, W, sh + 1);
+      }
+      for(const st of stars){
+        const tw = Math.sin(time * 2.6 + st.p) > 0.25;
+        ctx.fillStyle = tw ? '#eef8ff' : '#6c93b0';
+        ctx.fillRect(st.x, st.y, 1, 1);
+      }
+      const mx = 52;
+      ctx.fillStyle = 'rgba(214,242,255,0.14)';
+      ctx.fillRect(mx - 6, 18, 22, 22);
+      ctx.fillStyle = '#e8f6ff';
+      ctx.fillRect(mx, 22, 10, 10);
+      ctx.fillRect(mx + 2, 20, 6, 14);
+      ctx.fillRect(mx - 2, 24, 14, 6);
+    }
+
+    const seaBands = isLight
+      ? ['#4784a1', '#38728f', '#2d617d', '#23516b', '#1b4259']
+      : ['#1b435a', '#15364a', '#102b3c', '#0c2130', '#081724'];
+    const seaH = H - seaY;
+    const sbH = Math.ceil(seaH / seaBands.length);
+    for(let i = 0; i < seaBands.length; i++){
+      ctx.fillStyle = seaBands[i];
+      ctx.fillRect(0, seaY + i * sbH, W, sbH + 1);
+    }
+    ctx.fillStyle = isLight ? '#d5eef5' : '#4a7f99';
+    ctx.fillRect(0, seaY, W, 1);
+
+    const waveShift = Math.floor(time * 7);
+    ctx.fillStyle = isLight ? '#bce3ed' : '#32637c';
+    for(let r = 0; r < 5; r++){
+      const wy = seaY + 5 + r * 11;
+      for(let x = ((r * 19 + waveShift) % 32) - 16; x < W; x += 32){
+        ctx.fillRect(x, wy, 10 + (r % 2) * 4, 1);
+      }
+    }
+    if(!isLight){
+      const mx = 52;
+      ctx.fillStyle = 'rgba(218,244,255,0.22)';
+      for(let r = 0; r < 8; r++){
+        const sw = Math.max(4, 18 - r);
+        const sx = mx + 5 - Math.floor(sw / 2) + Math.round(Math.sin(time * 3 + r) * 2);
+        ctx.fillRect(sx, seaY + 3 + r * 7, sw, 1);
+      }
+    }
+
+    drawBreach(isLight);
+
+    // 0A. 天空像素海鷗（3 拍振翅）
+    const cGullBody = isLight ? '#f7fbfc' : '#8ea8bd';
+    const cGullTip = isLight ? '#5c7585' : '#435b70';
+    for(const g of gulls){
+      const gx = Math.round(g.x);
+      const gy = Math.round(g.y + Math.sin(time * 2.2 + g.phase) * 1.5);
+      const flap = Math.floor(time * g.rate + g.phase) % 4;
+      ctx.fillStyle = cGullBody;
+      ctx.fillRect(gx, gy, 2, 1);
+      if(flap === 0){
+        ctx.fillRect(gx - 2, gy - 1, 2, 1);
+        ctx.fillRect(gx + 2, gy - 1, 2, 1);
+        ctx.fillStyle = cGullTip;
+        ctx.fillRect(gx - 3, gy - 2, 1, 1);
+        ctx.fillRect(gx + 4, gy - 2, 1, 1);
+      }else if(flap === 1 || flap === 3){
+        ctx.fillRect(gx - 2, gy, 2, 1);
+        ctx.fillRect(gx + 2, gy, 2, 1);
+        ctx.fillStyle = cGullTip;
+        ctx.fillRect(gx - 3, gy, 1, 1);
+        ctx.fillRect(gx + 4, gy, 1, 1);
+      }else{
+        ctx.fillRect(gx - 2, gy + 1, 2, 1);
+        ctx.fillRect(gx + 2, gy + 1, 2, 1);
+        ctx.fillStyle = cGullTip;
+        ctx.fillRect(gx - 3, gy + 1, 1, 1);
+        ctx.fillRect(gx + 4, gy + 1, 1, 1);
+      }
+    }
+
+    // 0B. 遠景鯨魚（位於船屋後方時先畫）
+    const whaleInFront = whale.y >= h.y;
+    if(!whaleInFront) drawWhale(isLight);
+
+    // 1. 拖船船尾與浮台間的纜繩
+    const ropeSteps = 16;
+    ctx.fillStyle = isLight ? '#232e36' : '#111a22';
+    for(let i = 0; i <= ropeSteps; i++){
+      const t = i / ropeSteps;
+      const rx = Math.round(b.hookX + (h.hookX - b.hookX) * t);
+      const ry = Math.round(b.hookY + (h.hookY - b.hookY) * t + Math.sin(t * Math.PI) * ROPE_SAG);
+      ctx.fillRect(rx, ry, 1, 1);
+    }
+
+    // 2. 拖船（對齊模擬器：平直綠船舷＋4 輪胎＋單層白駕駛室＋獨立紅白煙囪＋桅杆雙旗）
+    const bx = (u, w, yFromBottom, hPx, col) => {
+      const rw = Math.max(1, Math.round(w * b.sx));
+      const rh = Math.max(1, Math.round(hPx * b.sy));
+      const x1 = Math.round(b.left + u * b.sx);
+      const y1 = Math.round(b.y - yFromBottom * b.sy);
+      ctx.fillStyle = col;
+      ctx.fillRect(x1, y1, rw, rh);
+    };
+    const cHull = isLight ? '#4b7e59' : '#335943';
+    const cHullHi = isLight ? '#6fa37b' : '#4a755a';
+    const cKeel = isLight ? '#593d2e' : '#3d2a20';
+    const cStripe = isLight ? '#c8d6cc' : '#85968f';
+    const cCabin = isLight ? '#f0f1e8' : '#b7bec0';
+    const cCabinSh = isLight ? '#d5d6ca' : '#949ca0';
+    const cWin = isLight ? '#528ab0' : '#ffe394';
+    const cRed = isLight ? '#c94836' : '#9e392d';
+    const cTire = '#1f262b';
+
+    // 煙囪蒸氣
+    for(const s of smokes){
+      const rem = 1 - s.life / s.maxLife;
+      ctx.save();
+      ctx.globalAlpha = rem * (isLight ? 0.65 : 0.45);
+      ctx.fillStyle = isLight ? '#f4f8fa' : '#9bb3c2';
+      ctx.fillRect(Math.round(s.x), Math.round(s.y), s.size, s.size);
+      ctx.restore();
+    }
+
+    // 桅杆與兩面飄盪的紅白信號旗
+    bx(17, 0.8, 25, 10, '#36414a');
+    const waveA = Math.sin(time * 6.5) > 0 ? 0.55 : -0.25;
+    const waveB = Math.sin(time * 6.5 - 1.4) > 0 ? 0.55 : -0.25;
+    // 上方信號旗（紅-白-紅，旗尾隨風上下飄盪）
+    bx(17.9, 1.1, 24.6, 1.5, cRed);
+    bx(19.0, 1.0, 24.6 + waveA * 0.6, 1.5, '#f5f7f8');
+    bx(20.0, 1.1, 24.6 + waveA, 1.5, cRed);
+    // 下方信號旗（白-紅，旗尾錯拍飄盪）
+    bx(17.9, 1.1, 22.3, 1.5, '#f5f7f8');
+    bx(19.0, 1.3, 22.3 + waveB, 1.5, cRed);
+
+    // 獨立紅白煙囪（黑頂＋白環＋紅身＋側管）
+    bx(25, 5, 17.4, 10.6, cRed);
+    bx(25, 5, 15.6, 2.2, cCabin);
+    bx(25, 5, 19.0, 1.8, '#232b32');
+    bx(23.8, 1.3, 10.2, 1.8, cRed);
+
+    // 單層白駕駛室
+    bx(10, 12.5, 15, 8.5, cCabin);
+    bx(21, 1.5, 15, 8.5, cCabinSh);
+    bx(9.5, 13.5, 15.8, 1.1, cHull);
+    bx(11.5, 2.8, 13.2, 3.2, cWin);
+    bx(15.2, 2.8, 13.2, 3.2, cWin);
+
+    // 平直雙層綠船身、純白水線條、水線下綠邊與深褐吃水底（對齊模擬器）
+    const cHullDk = isLight ? '#386346' : '#264533';
+    const cTireHi = '#6b747c';
+    bx(0, 40, 7.0, 2.2, cHullHi);
+    bx(0, 6.2, 7.9, 1.1, cHullHi);
+    bx(0, 40, 4.8, 3.6, cHull);
+    bx(0, 0.9, 7.0, 5.8, cHullDk);
+    bx(39.1, 0.9, 7.0, 5.8, cHullDk);
+    bx(1.2, 37.6, 3.0, 1.0, isLight ? '#f5f8f9' : '#b8c8cc');
+    bx(0.8, 38.4, 2.0, 0.9, cHullDk);
+    bx(1.8, 36.4, 1.3, 1.3, cKeel);
+
+    // 4 顆黑色輪胎防舷材（含左上角反光高光點）
+    [2.6, 13.4, 24.2, 34.6].forEach(u => {
+      bx(u, 3.2, 5.6, 2.8, cTire);
+      bx(u + 0.6, 0.8, 5.0, 0.8, cTireHi);
+    });
+
+    // 船底水花
+    ctx.fillStyle = isLight ? '#e8f8fb' : '#7eb6c9';
+    ctx.fillRect(b.left - 1, Math.round(b.y), b.w + 2, 1);
+
+    // 3. 浮動和洋折衷房屋（正面 2D：左洋館＋右日式瓦頂平房）＋花叢喬木小花園
+    const platTop = h.y - h.platH;
+    const lift = LIFT;
+    const floorY = platTop - lift;
+    const cPlat = isLight ? '#7d6248' : '#574534';
+    const cPlatHi = isLight ? '#a88a68' : '#75614a';
+    const cPlatDk = isLight ? '#54402e' : '#3a2d20';
+    const cWestWall = isLight ? '#f2f4f0' : '#aeb8b4';
+    const cWestLine = isLight ? '#d8ded8' : '#8d9994';
+    const cRoof = isLight ? '#c45142' : '#8a3930';
+    const cRoofHi = isLight ? '#de7868' : '#a85146';
+    const cRoofDk = isLight ? '#873329' : '#5c231d';
+    const cShutter = isLight ? '#9ec98f' : '#65855c';
+    const cJpRoof = isLight ? '#454f59' : '#2a333b';
+    const cJpRoofHi = isLight ? '#616e7a' : '#3d4a54';
+    const cJpRoofDk = isLight ? '#2a3138' : '#192026';
+    const cJpWood = isLight ? '#785236' : '#523824';
+    const cJpWoodDk = isLight ? '#4f3522' : '#332216';
+    const cGlass = isLight ? '#4c6d80' : '#f7d57c';
+    const cGlassHi = isLight ? '#a8cfde' : '#fff3c4';
+    const cGrass = isLight ? '#5c9442' : '#3b6131';
+    const cLeafDk = isLight ? '#34612c' : '#234222';
+    const cLeafMd = isLight ? '#528f3d' : '#376130';
+    const cLeafHi = isLight ? '#7cb854' : '#538041';
+    const cConc = isLight ? '#a3a6a4' : '#6a6e6d';
+    const cConcHi = isLight ? '#c9ccca' : '#868a89';
+    const cConcDk = isLight ? '#7c807e' : '#4c504f';
+    const cJpWoodHi = isLight ? '#9a6b47' : '#6a4a32';
+    const cEaveShade = isLight ? '#3a2a1e' : '#241910';
+    const cJpRoofSh = isLight ? '#3a444e' : '#222b32';
+    const cJpRoofEdge = isLight ? '#7e8b97' : '#52606b';
+
+    // 浮台底座
+    ctx.fillStyle = cPlat;
+    ctx.fillRect(h.platLeft, platTop, h.platW, h.platH);
+    ctx.fillStyle = cPlatHi;
+    ctx.fillRect(h.platLeft, platTop, h.platW, 1);
+    ctx.fillStyle = cPlatDk;
+    ctx.fillRect(h.platLeft, h.y - 1, h.platW, 1);
+    ctx.fillStyle = isLight ? '#e8f8fb' : '#7eb6c9';
+    ctx.fillRect(h.platLeft - 1, h.y, h.platW + 2, 1);
+
+    // 分配房屋（洋館＋日式平房）與花圃區間
+    const bldgW = h.houseW + h.deckW;
+    const bldgLeft = h.platLeft + 3;
+    const gardenLeft = bldgLeft + bldgW;
+    const westW = Math.round(bldgW * 0.56);
+    const jpW = bldgW - westW;
+    const westLeft = bldgLeft;
+    const jpLeft = bldgLeft + westW;
+
+    // 3A. 右側日式瓦頂平房（先畫，讓洋館屋簷自然覆蓋接縫）
+    const jpWallH = Math.round(h.houseH * 0.34);
+    const jpRoofH = Math.round(h.houseH * 0.24);
+    const jpWallTop = floorY - jpWallH;
+    const jpExt = 3;
+    const jpRoofTop = jpWallTop - jpRoofH;
+
+    // 深灰黑日式瓦片屋頂
+    for(let r = 0; r < jpRoofH; r++){
+      const t = r / Math.max(1, jpRoofH - 1);
+      const rw = Math.round(jpW * 0.72 + (jpW * 0.32 + jpExt) * t);
+      if(r < 3){
+        ctx.fillStyle = r === 0 ? cJpRoofDk : (r === 1 ? cJpRoofHi : cJpRoofSh);
+        ctx.fillRect(jpLeft - 1, jpRoofTop + r, rw + 1, 1);
+      } else {
+        const crest = (r - 3) % 2 === 0;
+        const shift = Math.floor((r - 3) / 2) % 2 === 1 ? 2 : 0;
+        for(let x = 0; x <= rw; x++){
+          const k = (x + shift) % 4;
+          ctx.fillStyle = crest ? (k === 1 || k === 2 ? cJpRoofHi : cJpRoof) : (k === 3 ? cJpRoofDk : cJpRoofSh);
+          ctx.fillRect(jpLeft - 1 + x, jpRoofTop + r, 1, 1);
+        }
+      }
+      if(r >= 1){
+        ctx.fillStyle = cJpRoofEdge;
+        ctx.fillRect(jpLeft - 1 + rw, jpRoofTop + r, 1, 1);
+        ctx.fillStyle = cJpRoofDk;
+        ctx.fillRect(jpLeft + rw, jpRoofTop + r, 1, 1);
+      }
+    }
+    const ridgeEndX = jpLeft + Math.round(jpW * 0.72);
+    ctx.fillStyle = cJpRoofDk;
+    ctx.fillRect(ridgeEndX, jpRoofTop - 1, 2, 1);
+    ctx.fillStyle = cJpRoofHi;
+    ctx.fillRect(ridgeEndX, jpRoofTop, 1, 1);
+    const eaveW = jpW + jpExt + 2;
+    ctx.fillStyle = cJpRoofDk;
+    ctx.fillRect(jpLeft - 1, jpWallTop - 1, eaveW, 1);
+    // 瓦頂下方紅褐色簷板
+    ctx.fillStyle = cRoof;
+    ctx.fillRect(jpLeft - 1, jpWallTop, eaveW, 1);
+    for(let x = jpLeft; x < jpLeft + eaveW - 2; x += 4){
+      ctx.fillStyle = cWestWall;
+      ctx.fillRect(x, jpWallTop, 2, 1);
+      ctx.fillStyle = cRoofDk;
+      ctx.fillRect(x + 2, jpWallTop, 1, 1);
+    }
+    ctx.fillStyle = cRoofDk;
+    ctx.fillRect(jpLeft - 1, jpWallTop + 1, eaveW, 1);
+
+    // 日式白牆帶＋深木色格子拉門與緣側
+    ctx.fillStyle = cWestWall;
+    ctx.fillRect(jpLeft, jpWallTop + 2, jpW, 2);
+    ctx.fillStyle = cJpWood;
+    ctx.fillRect(jpLeft, jpWallTop + 4, jpW, jpWallH - 4);
+    ctx.fillStyle = cGlass;
+    ctx.fillRect(jpLeft + 2, jpWallTop + 5, jpW - 5, Math.max(4, jpWallH - 7));
+    ctx.fillStyle = cJpWood;
+    for(let gx = jpLeft + 5; gx < jpLeft + jpW - 3; gx += 4){
+      ctx.fillRect(gx, jpWallTop + 5, 1, Math.max(4, jpWallH - 7));
+    }
+    ctx.fillRect(jpLeft + 2, jpWallTop + 8, jpW - 5, 1);
+    // 緣側底部基座
+    const veraW = jpW + jpExt;
+    const postH = floorY - jpWallTop - 4;
+    ctx.fillStyle = cEaveShade;
+    ctx.fillRect(jpLeft, jpWallTop + 2, veraW, 1);
+    ctx.fillStyle = cJpWoodDk;
+    ctx.fillRect(jpLeft - 1, jpWallTop + 3, veraW + 2, 1);
+    for(let i = 0; i < 4; i++){
+      const px = jpLeft - 1 + Math.round(i * (veraW - 1) / 3);
+      ctx.fillStyle = cJpWood;
+      ctx.fillRect(px, jpWallTop + 4, 2, postH);
+      ctx.fillStyle = cJpWoodHi;
+      ctx.fillRect(px, jpWallTop + 4, 1, postH);
+      ctx.fillStyle = cJpWoodDk;
+      ctx.fillRect(px + 1, jpWallTop + 4, 1, postH);
+      ctx.fillRect(px - 1, jpWallTop + 3, 4, 1);
+    }
+    ctx.fillStyle = cJpWoodHi;
+    ctx.fillRect(jpLeft - 1, floorY - 1, veraW + 2, 1);
+
+    // 3B. 左側紅頂白牆洋館（正面 2D）
+    const westWallH = Math.round(h.houseH * 0.50);
+    const westRoofH = h.houseH - westWallH;
+    const westWallTop = floorY - westWallH;
+    const westPeakY = westWallTop - westRoofH;
+    const westMidX = westLeft + westW / 2;
+
+    // 白色水平木板牆
+    ctx.fillStyle = cWestWall;
+    ctx.fillRect(westLeft, westWallTop, westW, westWallH);
+
+    // 陡峭紅屋頂＋內嵌白色三角山牆＋屋頂尖塔
+    for(let r = 0; r <= westRoofH; r++){
+      const t = r / Math.max(1, westRoofH);
+      const halfSpan = Math.round((westW * 0.56) * t);
+      const ry = westPeakY + r;
+      const rw = Math.max(2, halfSpan * 2);
+      const rx0 = Math.round(westMidX - rw / 2);
+      ctx.fillStyle = r < 4 ? cRoofHi : cRoof;
+      ctx.fillRect(rx0, ry, rw, 1);
+      if(r >= 5 && halfSpan > 3){
+        ctx.fillStyle = cWestWall;
+        ctx.fillRect(rx0 + 2, ry, Math.max(1, rw - 4), 1);
+      }
+      ctx.fillStyle = cRoofDk;
+      ctx.fillRect(rx0, ry, 1, 1);
+      ctx.fillRect(rx0 + rw - 1, ry, 1, 1);
+    }
+    ctx.fillStyle = cRoofDk;
+    ctx.fillRect(Math.round(westMidX) - 1, westPeakY - 3, 2, 3);
+    ctx.fillStyle = cRoofHi;
+    ctx.fillRect(Math.round(westMidX) - 1, westPeakY - 2, 2, 1);
+
+    // 洋館二樓格窗＋淺綠百葉窗
+    const w2W = Math.max(6, 2 * Math.round(2.25 * h.scale));
+    const w2H = Math.max(5, Math.round(4.5 * h.scale));
+    const w2X = Math.round(westMidX - w2W / 2);
+    const w2Y = westWallTop - Math.round(westRoofH * 0.48);
+    ctx.fillStyle = cGlass;
+    ctx.fillRect(w2X, w2Y, w2W, w2H);
+    ctx.fillStyle = cWestWall;
+    ctx.fillRect(w2X + Math.floor(w2W / 2) - 1, w2Y, 2, w2H);
+    ctx.fillRect(w2X, w2Y + Math.floor(w2H / 2), w2W, 1);
+    ctx.fillStyle = cShutter;
+    ctx.fillRect(w2X - 3, w2Y, 3, w2H);
+    ctx.fillRect(w2X + w2W, w2Y, 3, w2H);
+
+    // 一樓白色格狀落地玻璃門
+    const doorW = Math.max(12, Math.round(westW * 0.68));
+    const doorH = Math.max(8, westWallH - 4);
+    const doorX = Math.round(westMidX - doorW / 2);
+    const doorY = floorY - doorH;
+    ctx.fillStyle = cGlass;
+    ctx.fillRect(doorX, doorY, doorW, doorH);
+    ctx.fillStyle = cGlassHi;
+    ctx.fillRect(doorX + 1, doorY + 1, Math.max(2, Math.floor(doorW * 0.25)), Math.max(2, Math.floor(doorH * 0.35)));
+    ctx.fillStyle = cWestWall;
+    ctx.fillRect(doorX + Math.floor(doorW / 3), doorY, 1, doorH);
+    ctx.fillRect(doorX + Math.floor(doorW * 2 / 3), doorY, 1, doorH);
+    ctx.fillRect(doorX, doorY + Math.floor(doorH * 0.32), doorW, 1);
+    ctx.fillRect(doorX, doorY + Math.floor(doorH * 0.66), doorW, 1);
+
+    // 白色木造花架棚（Pergola）與左右兩根白柱
+    const pergY = doorY - 2;
+    ctx.fillStyle = cWestWall;
+    ctx.fillRect(westLeft + 1, pergY, westW - 2, 1);
+    for(let px2 = westLeft + 2; px2 < westLeft + westW - 1; px2 += 3){
+      ctx.fillRect(px2, pergY - 1, 1, 1);
+    }
+    ctx.fillStyle = cWestLine;
+    ctx.fillRect(westLeft + 2, pergY + 1, 1, floorY - pergY - 1);
+    ctx.fillRect(westLeft + westW - 3, pergY + 1, 1, floorY - pergY - 1);
+
+    const plinthLeft = westLeft - 1;
+    const plinthW = jpLeft + jpW + jpExt + 2 - plinthLeft;
+    ctx.fillStyle = cConc;
+    ctx.fillRect(plinthLeft, floorY, plinthW, lift);
+    ctx.fillStyle = cConcHi;
+    ctx.fillRect(plinthLeft, floorY, plinthW, 1);
+    ctx.fillStyle = cConcDk;
+    ctx.fillRect(plinthLeft, platTop - 1, plinthW, 1);
+    ctx.fillRect(jpLeft - 1, floorY, 1, lift);
+    const stepN = Math.floor(lift / 2);
+    let stairRight = jpLeft;
+    for(let i = 0; i < stepN; i++){
+      const sw = doorW - 2 + i * 4;
+      const sx = Math.round(westMidX - sw / 2);
+      ctx.fillStyle = cConcHi;
+      ctx.fillRect(sx, floorY + 2 * i, sw, 1);
+      ctx.fillStyle = cConcDk;
+      ctx.fillRect(sx, floorY + 2 * i + 1, sw, 1);
+      stairRight = sx + sw;
+    }
+
+    // 小花圃：草地、花叢、方圓冠闊葉喬木
+    const grassLeft = stairRight + 1;
+    ctx.fillStyle = cGrass;
+    ctx.fillRect(grassLeft, platTop - 2, gardenLeft + h.gardenW - grassLeft, 2);
+
+    const ts = h.scale;
+    const treeX = Math.round(gardenLeft + h.gardenW * 0.68);
+    const trunkH = Math.max(5, Math.round(5.5 * ts));
+    const trunkW = Math.max(2, Math.round(2 * ts));
+    ctx.fillStyle = isLight ? '#6b4730' : '#4a3222';
+    ctx.fillRect(treeX - Math.floor(trunkW / 2), platTop - 2 - trunkH, trunkW, trunkH);
+
+    const crownW = Math.max(8, Math.round(10 * ts));
+    const crownH = Math.max(7, Math.round(8.5 * ts));
+    const cLeft = Math.round(treeX - crownW / 2);
+    const cTop = platTop - 2 - trunkH - crownH + 1;
+    ctx.fillStyle = cLeafDk;
+    ctx.fillRect(cLeft + 1, cTop, crownW - 2, crownH);
+    ctx.fillRect(cLeft, cTop + 1, crownW, crownH - 2);
+    ctx.fillStyle = cLeafMd;
+    ctx.fillRect(cLeft + 1, cTop + 1, crownW - 2, crownH - 3);
+    ctx.fillStyle = cLeafHi;
+    ctx.fillRect(cLeft + 2, cTop + 1, Math.max(2, Math.floor(crownW * 0.45)), Math.max(2, Math.floor(crownH * 0.4)));
+
+    const flCols = isLight ? ['#e85d63', '#f5d442', '#fff7e8', '#f29bc0'] : ['#ba4a50', '#c7aa36', '#d8d2c0', '#c4799a'];
+    for(let fx = grassLeft + 1; fx < gardenLeft + h.gardenW - 1; fx += 3){
+      const ci = Math.floor(hash01(fx * 7.3) * flCols.length);
+      ctx.fillStyle = cLeafDk;
+      ctx.fillRect(fx - 1, platTop - 3, 2, 1);
+      ctx.fillStyle = flCols[ci];
+      ctx.fillRect(fx, platTop - 3 - (fx % 2), 1, 1);
+    }
+
+    // 4. 前景鯨魚（位於船屋前方時壓在船屋上層）
+    if(whaleInFront) drawWhale(isLight);
+  }
+
+  function drawWhale(isLight){
+    const w = whale;
+    const sc = w.scale || 1;
+    const wyBase = Math.round(w.y || SEA_Y);
+
+    if(w.phase !== 'wait'){
+      let emerge = 1;
+      if(w.phase === 'rise') emerge = easeInOutCubic(Math.min(1, w.timer / 1.2));
+      else if(w.phase === 'dive') emerge = 1 - easeInOutCubic(Math.min(1, w.timer / 1.4));
+
+      const backH = Math.round(emerge * 6 * sc);
+      const halfW = Math.round((11 + emerge * 5) * sc);
+      const wx = Math.round(w.x);
+      const cWhale = isLight ? '#38586e' : '#243c4f';
+      const cWhaleHi = isLight ? '#5a8099' : '#3a5c75';
+      const cFoam = isLight ? '#eef9fc' : '#8ec4d6';
+
+      if(backH > 0){
+        for(let row = 0; row < backH; row++){
+          const frac = row / Math.max(1, backH);
+          const span = Math.max(3, Math.round(halfW * Math.sin((1 - frac * 0.72) * Math.PI * 0.5)));
+          const wy = wyBase - row;
+          ctx.fillStyle = row === backH - 1 ? cWhaleHi : cWhale;
+          ctx.fillRect(wx - span, wy, span * 2, 1);
+        }
+        // 水線白色泡沫
+        ctx.fillStyle = cFoam;
+        ctx.fillRect(wx - halfW - 2, wyBase, halfW * 2 + 4, 1);
+      }
+    }
+
+    // 雙色水氣粒子（藍灰底＋純白高光）
+    const cSpoutBase = isLight ? '#6e9fb5' : '#5889a3';
+    const cSpoutHi = isLight ? '#ffffff' : '#e6f8ff';
+    for(const p of spout){
+      const rem = 1 - p.life / p.maxLife;
+      const alpha = rem > 0.45 ? 1 : (rem / 0.45);
+      const px = Math.round(p.x);
+      const py = Math.round(p.y);
+      ctx.save();
+      ctx.globalAlpha = alpha * (isLight ? 0.95 : 0.8);
+      ctx.fillStyle = cSpoutBase;
+      ctx.fillRect(px, py, p.size + 1, p.size + 1);
+      ctx.fillStyle = cSpoutHi;
+      ctx.fillRect(px, py, p.size, p.size);
+      ctx.restore();
+    }
+  }
+
+  function frame(now){
+    raf = 0;
+    if(!canvas.isConnected) return;
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    if(!calm.matches){
+      time += dt;
+      update(dt);
+    }
+    draw();
+    raf = requestAnimationFrame(frame);
+  }
+
+  function attach(slot){
+    if(!canvas){
+      canvas = document.createElement('canvas');
+      canvas.width = W;
+      canvas.height = H;
+      canvas.className = 'scene';
+      canvas.setAttribute('aria-hidden', 'true');
+      ctx = canvas.getContext('2d', { alpha: false });
+      ctx.imageSmoothingEnabled = false;
+    }
+    slot.appendChild(canvas);
+    draw();
+    if(raf) return;
+    last = performance.now();
+    raf = requestAnimationFrame(frame);
+  }
+
+  return { attach, tickets: () => tickets, canRedeem, redeem, watch: fn => { onTicket = fn; }, onEnd: fn => { onBreachEnd = fn; } };
+})();
+const UPFX=(()=>{
+  const DW = 9, DH = 14, FROM = 260, ARR = 1.8, ASC = 1.2, WAIT = 2;
+  const FRAMES = [
+    [
+      '...ddd...',
+      '..dhhmd..',
+      '..dmmkd..',
+      '..ddkdd..',
+      '.dydssyd.',
+      '.dyddddd.',
+      '..gdddd..',
+      '..ddddd..',
+      '..dd.dd..',
+      '..dd.dd..',
+      '.oo...dd.',
+      '.rr...oo.',
+      '......rr.',
+      '.........'
+    ],
+    [
+      '...ddd...',
+      '..dhhmd..',
+      '..dmmkd..',
+      '..ddkdd..',
+      '.dydssyd.',
+      '.dyddddd.',
+      '..gdddd..',
+      '..ddddd..',
+      '..dd.dd..',
+      '..dd.dd..',
+      '.dd...oo.',
+      '.oo...rr.',
+      '.rr......',
+      '.........'
+    ]
+  ];
+  const PAL = {
+    dark: { d:'#1c2838', s:'#324760', m:'#7ee6f2', h:'#dcfeff', k:'#e6b692', y:'#f0ca3e', g:'#b5881c', o:'#e87d34', r:'#a84e19', l:'#fff7cc' },
+    light: { d:'#233245', s:'#3c526e', m:'#7ee6f2', h:'#e8ffff', k:'#eab994', y:'#f2cc40', g:'#be9020', o:'#ea7f36', r:'#b2531c', l:'#7c8b99' }
+  };
+  let cv = null, cx = null, backBtn = null, raf = 0, last = 0, clock = 0, t = 0, off = 0, savedY = 0, state = 'hidden';
+
+  const toTop = () => scrollTo({ top: 0, behavior: 'smooth' });
+  const kick = () => { if(!raf && cv.isConnected) raf = requestAnimationFrame(frame); };
+  const hideBack = () => { savedY = 0; if(backBtn) backBtn.style.display = 'none'; };
+
+  function draw(){
+    const fr = FRAMES[Math.floor(clock * 5.2) % FRAMES.length], pal = PAL[themeNow()];
+    cx.clearRect(0, 0, DW, DH);
+    for(let r = 0; r < DH; r++){
+      for(let c = 0; c < DW; c++){
+        const col = pal[fr[r][c]];
+        if(!col) continue;
+        cx.fillStyle = col;
+        cx.fillRect(c, r, 1, 1);
+      }
+    }
+    cv.style.transform = 'translateY(' + Math.round(off) + 'px)';
+  }
+
+  function sync(){
+    if(state !== 'hidden' || !cv || !cv.isConnected || SCENE.tickets() < 1) return;
+    state = 'arrive';
+    t = 0;
+    off = FROM;
+    cv.style.display = '';
+    draw();
+    kick();
+  }
+
+  function frame(now){
+    raf = 0;
+    if(!cv.isConnected || state === 'hidden') return;
+    const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
+    last = now;
+    clock += dt;
+    t += dt;
+    if(state === 'arrive'){
+      const u = Math.min(1, t / ARR);
+      off = FROM * Math.pow(1 - u, 3);
+      if(u >= 1){ state = 'idle'; t = 0; }
+    }else if(state === 'idle'){
+      off = Math.sin(clock * 2.1) * 2;
+    }else if(state === 'ascend'){
+      const u = Math.min(1, t / ASC);
+      off = -u * u * (innerHeight + 60);
+      if(u >= 1){
+        cv.style.display = 'none';
+        state = 'top';
+        t = 0;
+        toTop();
+      }
+    }else if(state === 'top'){
+      const atTop = scrollY <= 1;
+      if(atTop){
+        state = 'wait';
+        t = 0;
+      }else if(t > 3){
+        state = 'hidden';
+        hideBack();
+        sync();
+        return;
+      }
+    }else if(state === 'wait'){
+      if(t >= WAIT){
+        if(SCENE.redeem()){
+          state = 'breach';
+          return;
+        }
+        state = 'hidden';
+        hideBack();
+        sync();
+        return;
+      }
+    }
+    if(state === 'arrive' || state === 'idle' || state === 'ascend') draw();
+    kick();
+  }
+
+  SCENE.watch(n => { if(n > 0) sync(); });
+  SCENE.onEnd(() => {
+    if(state !== 'breach') return;
+    state = 'hidden';
+    if(savedY > 1 && backBtn) backBtn.style.display = '';
+    sync();
+  });
+
+  return {
+    attach(slot){
+      if(!cv){
+        cv = document.createElement('canvas');
+        cv.width = DW;
+        cv.height = DH;
+        cv.className = 'up-diver';
+        cv.title = '回到最上面';
+        cv.setAttribute('aria-hidden', 'true');
+        cv.style.display = 'none';
+        cv.onclick = () => UPFX.press();
+        cx = cv.getContext('2d');
+      }
+      if(!backBtn){
+        backBtn = document.createElement('button');
+        backBtn.type = 'button';
+        backBtn.className = 'back-pos-btn';
+        backBtn.textContent = '↓ 回到剛才位置';
+        backBtn.style.display = 'none';
+        backBtn.onclick = () => {
+          const y = savedY;
+          hideBack();
+          if(y > 0) scrollTo({ top: y, behavior: 'smooth' });
+        };
+      }
+      slot.appendChild(cv);
+      slot.appendChild(backBtn);
+      if(state === 'hidden') sync();
+      else if(state !== 'breach') kick();
+    },
+    press(){
+      if(state === 'idle' && SCENE.canRedeem()){
+        hideBack();
+        savedY = scrollY;
+        state = 'ascend';
+        t = 0;
+        return;
+      }
+      if(state !== 'ascend' && state !== 'top' && state !== 'wait') toTop();
+    }
+  };
+})();
 const ICON={
   sun:'<svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
   moon:'<svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>'
@@ -2100,7 +3619,7 @@ const bkQuickCat=(ct,sub)=>'<details open class="sj"><summary><b>'+esc(ct)+'</b>
   '</details>').join('')+
 '</details>';
 function vBook(){
-  const hd=BOOK_ONLY?'<header><h2>錯題本</h2></header>':'<header><h2>錯題本</h2><div class="mk"><button data-a="ana">分析</button><button data-a="home">返回</button></div></header>';
+  const hd='<div id="scene-slot"></div><div id="diver-slot"></div><button class="up-btn" data-a="up" title="回到最上面" aria-label="回到最上面">↑</button>'+(BOOK_ONLY?'<header><h2>錯題本</h2></header>':'<header><h2>錯題本</h2><div class="mk"><button data-a="ana">分析</button><button data-a="home">返回</button></div></header>');
   const all=buildBookItems();
   if(!all.length)return hd+'<p class="empty">還沒有答錯或勾選「猜的」題目。對答案並檢討後，這裡會自動彙整錯題本。</p><span id="msg"></span>';
   const catName=it=>it.cat||'（未分類）';
@@ -2189,6 +3708,10 @@ function render(){
     b.innerHTML=light?ICON.moon:ICON.sun;h.appendChild(b);
   }
   renderMath();
+  const slot=$('#scene-slot');
+  if(slot)SCENE.attach(slot);
+  const dslot=$('#diver-slot');
+  if(dslot)UPFX.attach(dslot);
 }
 function grade(p){
   p.questions.forEach(q=>{if(q.key&&!q.manual)q.st=!q.mine?'':norm(q.mine)===norm(q.key)?'o':'x'});
@@ -2211,6 +3734,7 @@ document.addEventListener('click',async e=>{
   if(d.a==='expbook'){flushSave();await exportMistakeBook();return}
   // CONTRACT: 同目錄下存在獨立頁面 ocean.html，唯讀 IndexedDB('exam-review') 與 localStorage['exam-theme']。來源: ocean.html::readExamReviewState,boot；守護: ocean.html::runSelfCheck
   if(d.a==='ocean'){flushSave();const w=window.open('./ocean.html','_blank');if(!w)location.href='./ocean.html';return}
+  if(d.a==='up'){UPFX.press();return}
   if(d.a==='book'){S.view='book';BK.page=1;BK.editPt='';await loadBookAssets();render();scrollTo(0,0);return}
   if(d.a==='bkpt'){flushSave();BK.editPt=BK.editPt===d.k?'':d.k;render();scrollTo(0,y);return}
   if(d.a==='bkqall'){const on=d.v==='1';document.querySelectorAll('.bk-qlist').forEach(x=>{x.open=on});return}
