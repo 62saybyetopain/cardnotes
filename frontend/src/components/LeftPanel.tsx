@@ -30,6 +30,8 @@ interface Props {
   dailyOpen?: boolean;
   onOpenMindmap?(): void;
   mindmapOpen?: boolean;
+  onOpenGraph?(): void;
+  graphOpen?: boolean;
   onTagsChanged(): void;
   report(e: unknown, prefix?: string): void;
 }
@@ -56,7 +58,8 @@ type IconName =
   | "more"
   | "book"
   | "calendar"
-  | "mindmap";
+  | "mindmap"
+  | "network";
 
 const FOLDER_PATH = "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z";
 
@@ -170,6 +173,16 @@ const ICON_SHAPES: Record<IconName, ReactNode> = {
       <rect x="16" y="3" width="6" height="5" rx="1.5" />
       <rect x="16" y="16" width="6" height="5" rx="1.5" />
       <path d="M8 12h4M12 5.5v13M12 5.5h4M12 18.5h4" />
+    </>
+  ),
+  network: (
+    <>
+      <circle cx="12" cy="5" r="2.6" />
+      <circle cx="5.5" cy="18" r="2.6" />
+      <circle cx="18.5" cy="18" r="2.6" />
+      <line x1="10.4" y1="7.2" x2="7.1" y2="15.8" />
+      <line x1="13.6" y1="7.2" x2="16.9" y2="15.8" />
+      <line x1="8.1" y1="18" x2="15.9" y2="18" />
     </>
   ),
 };
@@ -744,16 +757,41 @@ export function LeftPanel(p: Props) {
       )}
 
       {getPreferredDriverType() !== "dexie" && (
-        <section>
-          <div className="section-head">
-            <h3>文獻庫</h3>
-          </div>
-          <div className={`row nav-row${p.literatureOpen ? " on" : ""}`}>
-            <button className="label" onClick={p.onOpenLiterature} title="完整引用的原文資料；卡片可掛文獻作為出處">
-              <Icon name="book"/> 文獻庫
-            </button>
-          </div>
-        </section>
+        <>
+          {p.onOpenGraph && (
+            <section>
+              <div className="section-head">
+                <h3>概念圖譜</h3>
+              </div>
+              <div className={`row nav-row${p.graphOpen ? " on" : ""}`}>
+                <button
+                  type="button"
+                  className="label"
+                  onClick={p.onOpenGraph}
+                  title="全域概念圖譜（以概念標籤為節點，探索共現群落）"
+                >
+                  <Icon name="network"/>{" "}
+                  概念圖譜
+                </button>
+              </div>
+            </section>
+          )}
+          <section>
+            <div className="section-head">
+              <h3>文獻庫</h3>
+            </div>
+            <div className={`row nav-row${p.literatureOpen ? " on" : ""}`}>
+              <button
+                className="label"
+                onClick={p.onOpenLiterature}
+                title="完整引用的原文資料；卡片可掛文獻作為出處"
+              >
+                <Icon name="book"/>{" "}
+                文獻庫
+              </button>
+            </div>
+          </section>
+        </>
       )}
 
       <section style={{ paddingBottom: 4 }}>

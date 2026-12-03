@@ -1050,7 +1050,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       }
 
       try {
-        const updatedCard = await api.patchCard(item.cardId, { body: nextBody }, item.updatedAt);
+        const updatedCard = await api.patchCard(item.cardId, { body: nextBody }, item.updatedAt, { origin: "code_sync" });
         item.cardBody = updatedCard.body;
         item.updatedAt = updatedCard.updated_at;
         notifyCardTitleUpdated(item.cardId, updatedCard.title);
@@ -1114,6 +1114,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
     dropY: number;
     matchedCard: CardFlowNode;
     scopeLabel: string;
+    targetGroup?: GroupFlowNode;
   }
   const [conflictQueue, setConflictQueue] = useState<DropConflictItem[]>([]);
 
@@ -2058,7 +2059,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
     try {
       const created = await api.createCard();
       createdId = created.id;
-      const updated = await api.patchCard(created.id, { title, body }, created.updated_at);
+      const updated = await api.patchCard(created.id, { title, body }, created.updated_at, { action: "note_promote" });
       const added = await api.addToBoard(boardId, created.id, noteNode.position.x, noteNode.position.y);
       saved.current.set(created.id, { x: added.x, y: added.y, w: added.w, h: added.h });
       const cardNode = toNode({ ...added, title: updated.title, body: updated.body, updated_at: updated.updated_at });
@@ -2108,6 +2109,13 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           const p = after.get(n.id) ?? saved.current.get(n.id);
           return p ? { ...b, x: p.x, y: p.y } : b;
         });
+      const seenCardIds = new Set(boxes.map((b) => b.id));
+      for (const [id, p] of after.entries()) {
+        if (!seenCardIds.has(id)) {
+          const g = saved.current.get(id);
+          boxes.push({ id, x: p.x, y: p.y, w: g?.w ?? DEFAULT_CARD_W, h: g?.h ?? DEFAULT_CARD_H });
+        }
+      }
       const groups: GroupRect[] = nodesRef.current
         .filter((n): n is GroupFlowNode => n.type === "boardGroup")
         .map((n) => {
@@ -3561,14 +3569,46 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
 
   // 建立新卡片並加入白板的輔助邏輯
   const createCardFromDrop = useCallback(
-    async (fileName: string, body: string, dropX: number, dropY: number) => {
-      if (!boardId) return;
+    async (
+      fileName: string,
+      body: string,
+      dropX: number,
+      dropY: number,
+      targetGroup?: GroupFlowNode,
+      extraBoxes: LayoutBox[] = [],
+    ): Promise<LayoutBox | null> => {
+      if (!boardId) return null;
       let initX = dropX;
       let initY = dropY;
-      if (snapRef.current) {
+      const existingCards = nodesRef.current.filter((n): n is CardFlowNode => n.type === "card").map(nodeBox);
+
+      if (targetGroup) {
+        const gr = saved.current.get(targetGroup.id);
+        const gx = gr?.x ?? targetGroup.position.x;
+        const gy = gr?.y ?? targetGroup.position.y;
+        const gw = gr?.w ?? targetGroup.width ?? 360;
+        const gh = gr?.h ?? targetGroup.height ?? 240;
+        const minX = gx + GROUP_PAD;
+        const minY = gy + GROUP_PAD_TOP;
+        const maxX = Math.max(minX, gx + gw - GROUP_PAD - DEFAULT_CARD_W);
+        const maxY = Math.max(minY, gy + gh - GROUP_PAD - DEFAULT_CARD_H);
+        initX = Math.min(Math.max(initX, minX), maxX);
+        initY = Math.min(Math.max(initY, minY), maxY);
+        const otherGroups = savedGroupRects().filter((g) => g.id !== targetGroup.id);
         const placed = placeCardsAvoidingCollisions(
           [{ id: "temp", x: initX, y: initY, w: DEFAULT_CARD_W, h: DEFAULT_CARD_H }],
-          nodesRef.current.filter((n): n is CardFlowNode => n.type === "card").map(nodeBox),
+          [...existingCards, ...extraBoxes, ...otherGroups],
+          GRID_SIZE,
+        );
+        const pos = placed.get("temp");
+        if (pos) {
+          initX = pos.x;
+          initY = pos.y;
+        }
+      } else if (snapRef.current) {
+        const placed = placeCardsAvoidingCollisions(
+          [{ id: "temp", x: initX, y: initY, w: DEFAULT_CARD_W, h: DEFAULT_CARD_H }],
+          [...existingCards, ...extraBoxes],
           GRID_SIZE,
         );
         const pos = placed.get("temp");
@@ -3584,14 +3624,30 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       try {
         const created = await api.createCard();
         createdId = created.id;
-        const updated = await api.patchCard(created.id, { title: fileName, body }, created.updated_at);
+        const updated = await api.patchCard(created.id, { title: fileName, body }, created.updated_at, { origin: "code_sync" });
         const added = await api.addToBoard(boardId, created.id, initX, initY);
         saved.current.set(created.id, { x: added.x, y: added.y, w: added.w, h: added.h });
         const node = toNode({ ...added, title: updated.title, body: updated.body, updated_at: updated.updated_at });
         setNodes((ns) => [...ns.map((n) => ({ ...n, selected: false })), { ...node, selected: true }]);
         onSelectCard(created.id);
         onCountChanged();
+        const placedBox: LayoutBox = {
+          id: created.id,
+          x: added.x,
+          y: added.y,
+          w: added.w ?? DEFAULT_CARD_W,
+          h: added.h ?? DEFAULT_CARD_H,
+        };
+        if (targetGroup) {
+          await refitGroupsImpl.current?.(
+            new Map([[created.id, { x: added.x, y: added.y }]]),
+            new Map([[created.id, { x: added.x, y: added.y }]]),
+            false,
+            new Map([[created.id, targetGroup.id]]),
+          );
+        }
         info(`已由代碼檔案 ${fileName} 建立卡片`);
+        return placedBox;
       } catch (e) {
         report(
           e,
@@ -3599,9 +3655,10 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
             ? `由檔案「${fileName}」建立卡片中斷：卡片（${createdId.slice(0, 8)}）已建立但可能內容為空或未放上白板，請到收件夾確認`
             : `由檔案「${fileName}」建立卡片失敗`,
         );
+        return null;
       }
     },
-    [boardId, info, onCountChanged, onSelectCard, report, toNode],
+    [boardId, info, onCountChanged, onSelectCard, report, savedGroupRects, toNode],
   );
 
   // 覆蓋既有同名卡片的輔助邏輯
@@ -3611,7 +3668,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         const cur = await api.getCard(cardId);
         // 原因：新內文由剛讀到的 cur.body 算出、再用同一個 cur.updated_at 送出，期間被別處改動時會得到 STALE_VERSION，樂觀鎖才真正有效。
         const next = replaceNamedCodeBlock(cur.body, fileName, lang, content);
-        const updated = await api.patchCard(cardId, { title: fileName, body: next.body }, cur.updated_at);
+        const updated = await api.patchCard(cardId, { title: fileName, body: next.body }, cur.updated_at, { origin: "code_sync" });
         notifyCardTitleUpdated(cardId, updated.title);
         setNodes((ns) =>
           ns.map((n) =>
@@ -3643,8 +3700,14 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
 
       const allCards = nodesRef.current.filter((n): n is CardFlowNode => n.type === "card");
       const groupNodes = nodesRef.current.filter((n): n is GroupFlowNode => n.type === "boardGroup");
+      const groupRects = savedGroupRects();
+      const hitRect = groupRects
+        .filter((r) => flowPos.x >= r.x && flowPos.x <= r.x + r.w && flowPos.y >= r.y && flowPos.y <= r.y + r.h)
+        .sort((a, b) => a.w * a.h - b.w * b.h)[0];
+      const hitGroup = hitRect ? groupNodes.find((g) => g.id === hitRect.id) : undefined;
 
       const conflicts: DropConflictItem[] = [];
+      const createdBoxes: LayoutBox[] = [];
 
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
@@ -3666,31 +3729,13 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         const dropX = flowPos.x + i * 24;
         const dropY = flowPos.y + i * 24;
 
-        // 偵測落點是否在任一分組框內
-        const hitGroup = groupNodes.find((g) => {
-          const gw = g.width ?? 360;
-          const gh = g.height ?? 240;
-          return dropX >= g.position.x && dropX <= g.position.x + gw && dropY >= g.position.y && dropY <= g.position.y + gh;
-        });
-
         let targetCards: CardFlowNode[] = [];
         let scopeLabel = "白板";
 
         if (hitGroup) {
-          // 在分組框內：只比對屬於該分組框的卡片
-          const gx = hitGroup.position.x;
-          const gy = hitGroup.position.y;
-          const gw = hitGroup.width ?? 360;
-          const gh = hitGroup.height ?? 240;
-          targetCards = allCards.filter((c) => {
-            const b = nodeBox(c);
-            const cx = b.x + b.w / 2;
-            const cy = b.y + b.h / 2;
-            return cx >= gx && cx <= gx + gw && cy >= gy && cy <= gy + gh;
-          });
+          targetCards = allCards.filter((c) => groupAtCenter(nodeBox(c), groupRects)?.id === hitGroup.id);
           scopeLabel = `分組框「${hitGroup.data.label || "未命名分組"}」`;
         } else {
-          // 在分組框外：比對該白板所有卡片
           targetCards = allCards;
           scopeLabel = "白板";
         }
@@ -3706,10 +3751,12 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
             dropY,
             matchedCard: matched,
             scopeLabel,
+            targetGroup: hitGroup,
           });
         } else {
           const body = "```" + lang + ":" + file.name + "\n" + content + "\n```\n";
-          await createCardFromDrop(file.name, body, dropX, dropY);
+          const placedBox = await createCardFromDrop(file.name, body, dropX, dropY, hitGroup, createdBoxes);
+          if (placedBox) createdBoxes.push(placedBox);
         }
       }
 
@@ -3717,7 +3764,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         setConflictQueue(conflicts);
       }
     },
-    [boardId, createCardFromDrop, report, rf],
+    [boardId, createCardFromDrop, report, rf, savedGroupRects],
   );
 
   // ---- 拖曳「🎯 中心圖標」到目標卡片放開以指定中心 ----
@@ -3893,8 +3940,45 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           const center = b
             ? rf.screenToFlowPosition({ x: b.left + b.width / 2, y: b.top + b.height / 2 })
             : { x: 200, y: 150 };
-          x = Math.round(center.x - w / 2);
-          y = Math.round(center.y - h / 2);
+          const rawX = center.x - w / 2;
+          const rawY = center.y - h / 2;
+          const initX = snapRef.current ? snapToGridValue(rawX, GRID_SIZE) : Math.round(rawX);
+          const initY = snapRef.current ? snapToGridValue(rawY, GRID_SIZE) : Math.round(rawY);
+          const occupied: LayoutBox[] = nodesRef.current.map((n) => {
+            if (n.type === "card") return nodeBox(n);
+            const g = saved.current.get(n.id);
+            const fallbackW =
+              n.type === "boardGroup"
+                ? 360
+                : n.type === "boardNote"
+                  ? NOTE_DEFAULT_W
+                  : n.type === "boardLiterature"
+                    ? LIT_DEFAULT_W
+                    : n.type === "boardImage"
+                      ? n.data.w
+                      : 240;
+            const fallbackH =
+              n.type === "boardGroup"
+                ? 240
+                : n.type === "boardNote"
+                  ? NOTE_DEFAULT_H
+                  : n.type === "boardLiterature"
+                    ? LIT_DEFAULT_H
+                    : n.type === "boardImage"
+                      ? n.data.h
+                      : 100;
+            return {
+              id: n.id,
+              x: g?.x ?? n.position.x,
+              y: g?.y ?? n.position.y,
+              w: g?.w ?? n.measured?.width ?? n.width ?? fallbackW,
+              h: g?.h ?? n.measured?.height ?? n.height ?? fallbackH,
+            };
+          });
+          const placed = placeCardsAvoidingCollisions([{ id: "__new_group__", x: initX, y: initY, w, h }], occupied, GRID_SIZE);
+          const pos = placed.get("__new_group__");
+          x = pos ? pos.x : initX;
+          y = pos ? pos.y : initY;
         }
         const label = window.prompt("輸入視覺分組框名稱（表達相關但未定義明確關係的群組）", "相關觀察群組");
         if (label === null) return;
@@ -4702,7 +4786,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
                 if (decision === "overwrite") {
                   await overwriteCardFromDrop(it.matchedCard.id, it.file.name, it.lang, it.content);
                 } else if (decision === "create_new") {
-                  await createCardFromDrop(it.file.name, b, it.dropX, it.dropY);
+                  await createCardFromDrop(it.file.name, b, it.dropX, it.dropY, it.targetGroup);
                 }
               }
               setConflictQueue([]);
@@ -4711,7 +4795,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
               if (decision === "overwrite") {
                 await overwriteCardFromDrop(currentItem.matchedCard.id, currentItem.file.name, currentItem.lang, currentItem.content);
               } else if (decision === "create_new") {
-                await createCardFromDrop(currentItem.file.name, currentBody, currentItem.dropX, currentItem.dropY);
+                await createCardFromDrop(currentItem.file.name, currentBody, currentItem.dropX, currentItem.dropY, currentItem.targetGroup);
               }
               setConflictQueue((q) => q.slice(1));
             }

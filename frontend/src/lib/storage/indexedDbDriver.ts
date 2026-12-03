@@ -5,6 +5,7 @@
 import { ApiError } from "../../api";
 import { LEGACY_FORCE_HYPOTHESIS, LEGACY_RELATION_MAP } from "../relations";
 import type {
+  ActivityRequestContext,
   BoardCard,
   BoardData,
   BoardGroup,
@@ -263,7 +264,7 @@ export class IndexedDbDriver implements StorageDriver {
   }
 
   // ---- 卡片 CRUD ----
-  async createCard(tag_ids: string[] = []): Promise<CardDetail> {
+  async createCard(tag_ids: string[] = [], _activity?: ActivityRequestContext): Promise<CardDetail> {
     const now = utcNow();
     const cid = newId();
     const card: DbCard = {
@@ -417,6 +418,7 @@ export class IndexedDbDriver implements StorageDriver {
       file_path?: string | null;
     },
     expected_updated_at: string,
+    _activity?: ActivityRequestContext,
   ): Promise<CardDetail> {
     if (patch.file_path !== undefined && patch.file_path !== null && patch.file_path.trim() !== "") {
       throw new ApiError("FILE_OPERATION_ERROR", "純前端靜態環境（GitHub Pages）不支援綁定本機實體檔案", 400);
@@ -2558,6 +2560,17 @@ export class IndexedDbDriver implements StorageDriver {
 
   async getConceptGraph(): Promise<ConceptGraphResponse> {
     return { nodes: [], edges: [], hidden_edges: [] };
+  }
+
+  // ---- 行動軌跡與統計（僅電腦端 SQLite，Dexie 端大聲報錯避免靜默穿透） ----
+  private activityUnsupported(): never {
+    throw new ApiError("UNSUPPORTED_ON_DEXIE", "此功能僅電腦端可用", 400);
+  }
+  async getActivitySummary(): Promise<never> {
+    return this.activityUnsupported();
+  }
+  async getActivityFlashback(): Promise<never> {
+    return this.activityUnsupported();
   }
 
   // ---- 橋樑詞關係句型與評估（第一版僅電腦端 SQLite 支援，Dexie 讀取回空、寫入大聲報錯） ----

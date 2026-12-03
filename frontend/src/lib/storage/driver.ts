@@ -1,5 +1,8 @@
 // @depends-on ../../types.ts
 import type {
+  ActivityFlashbackResponse,
+  ActivityRequestContext,
+  ActivitySummaryResponse,
   BoardCard,
   BoardData,
   BoardGroup,
@@ -47,8 +50,12 @@ import type {
 } from "../../types";
 
 export interface StorageDriver {
+  // 行動軌跡與統計（僅電腦端 SQLite；Dexie 端丟 UNSUPPORTED_ON_DEXIE）
+  getActivitySummary(p?: { days?: number; include_code_sync?: boolean }): Promise<ActivitySummaryResponse>;
+  getActivityFlashback(limit?: number): Promise<ActivityFlashbackResponse>;
+
   // 卡片操作
-  createCard(tag_ids?: string[]): Promise<CardDetail>;
+  createCard(tag_ids?: string[], activity?: ActivityRequestContext): Promise<CardDetail>;
   getCard(id: string): Promise<CardDetail>;
   cardTitle(id: string): Promise<{ id: string; title: string }>;
   cardTitles(ids: string[]): Promise<{ titles: Record<string, string> }>;
@@ -64,6 +71,7 @@ export interface StorageDriver {
       file_path?: string | null;
     },
     expected_updated_at: string,
+    activity?: ActivityRequestContext,
   ): Promise<CardDetail>;
   cardImpact(id: string): Promise<CardImpact>;
   deleteCard(id: string): Promise<{ deleted: boolean }>;

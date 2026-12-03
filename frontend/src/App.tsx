@@ -23,6 +23,7 @@ import {
   type MediaPrefetchState,
 } from "./lib/mediaSource";
 import { api } from "./api";
+import { ActivityView } from "./components/ActivityView";
 import { Board, type BoardHandle } from "./components/Board";
 import { ConceptGraph } from "./components/ConceptGraph";
 import { DailyReview } from "./components/DailyReview";
@@ -39,7 +40,7 @@ import { useNotify } from "./notify";
 import type { BoardLink, BoardSummary, CardDetail, CardSummary, RelationType, Tag } from "./types";
 
 const VIEW_KEY = "cardboard:view";
-type ViewMode = "board" | "graph" | "cards" | "daily" | "literature" | "mindmap";
+type ViewMode = "board" | "graph" | "cards" | "daily" | "literature" | "mindmap" | "activity";
 
 // 還原重新整理前的白板、視圖與篩選；欄位型別不符一律丟棄，退回預設
 function loadSavedView(): { boardId: string | null; viewMode: ViewMode; filter: Filter } {
@@ -54,7 +55,8 @@ function loadSavedView(): { boardId: string | null; viewMode: ViewMode; filter: 
       v.viewMode === "cards" ||
       v.viewMode === "daily" ||
       v.viewMode === "literature" ||
-      v.viewMode === "mindmap"
+      v.viewMode === "mindmap" ||
+      v.viewMode === "activity"
     )
       view.viewMode = v.viewMode;
     const f = v.filter;
@@ -86,7 +88,9 @@ export default function App() {
   const [pendingFind, setPendingFind] = useState<string | null>(null);
   const [literatureFocusId, setLiteratureFocusId] = useState<string | null>(null);
   const [literatureTick, setLiteratureTick] = useState(0);
-  const [viewMode, setViewMode] = useState<ViewMode>(initialView.viewMode);
+  const [viewMode, setViewMode] = useState<ViewMode>(() =>
+    isStandalone && initialView.viewMode === "activity" ? "cards" : initialView.viewMode,
+  );
   const [filter, setFilter] = useState<Filter>(initialView.filter);
   const [tab, setTab] = useState<TabKey>("content");
   const [ipadCardList, setIpadCardList] = useState<CardSummary[]>([]);
@@ -535,8 +539,8 @@ export default function App() {
 
   if (!booted) return <div className="boot">載入中…</div>;
 
-  // 日誌視圖自帶右側異動與總覽面板，雙端皆整頁接管中央與右欄
-  const showRight = rightOpen && viewMode !== "daily";
+  // 日誌與行動軌跡視圖自帶完整版面，整頁接管中央與右欄
+  const showRight = rightOpen && viewMode !== "daily" && viewMode !== "activity";
 
   // 左側收合時的展開／主題按鈕：桌面版放進頂欄（在版面流內），獨立模式沒有頂欄，仍浮在左上角
   const collapsedBar = leftOpen ? null : (
@@ -643,6 +647,11 @@ export default function App() {
             setCenterEditing(false);
           }}
           dailyOpen={viewMode === "daily"}
+          onOpenGraph={() => {
+            setViewMode("graph");
+            setCenterEditing(false);
+          }}
+          graphOpen={viewMode === "graph"}
           onOpenMindmap={() => {
             setViewMode("mindmap");
             setCenterEditing(false);
@@ -662,20 +671,17 @@ export default function App() {
           {!isStandalone && (
             <div className="center-topbar" data-view={viewMode}>
               {collapsedBar}
-              <div className="view-switch" role="group" aria-label="視圖模式切換">
+              <div
+                className="view-switch"
+                role="group"
+                aria-label="視圖模式切換"
+              >
                 <button
                   className={viewMode === "board" ? "on" : ""}
                   onClick={() => switchView("board")}
                   title="白板畫布（手動排列卡片與專題推理）"
                 >
                   白板畫布
-                </button>
-                <button
-                  className={viewMode === "graph" ? "on" : ""}
-                  onClick={() => switchView("graph")}
-                  title="全域概念圖譜（以概念標籤為節點，探索共現群落）"
-                >
-                  概念圖譜
                 </button>
                 <button
                   className={viewMode === "cards" ? "on" : ""}
@@ -690,6 +696,13 @@ export default function App() {
                   title="今日總結（先盲寫，再對照今天動過的卡片）"
                 >
                   今日總結
+                </button>
+                <button
+                  className={viewMode === "activity" ? "on" : ""}
+                  onClick={() => switchView("activity")}
+                  title="行動軌跡（貢獻熱力圖、本週節奏與知識庫結構趨勢）"
+                >
+                  行動軌跡
                 </button>
               </div>
               {!centerEditing && viewMode === "board" && boardId && (
@@ -885,6 +898,15 @@ export default function App() {
                   info={info}
                 />
               )}
+              {viewMode === "activity" && (
+                <ActivityView
+                  version={version}
+                  centerEditing={centerEditing}
+                  onOpenCard={openCardInCenter}
+                  onOpenLiterature={openLiterature}
+                  report={report}
+                />
+              )}
             </>
           ) : viewMode === "daily" ? (
             <DailyReview
@@ -931,7 +953,7 @@ export default function App() {
                   onClick={closeCenterEditor}
                   title="返回（Esc）"
                 >
-                  ← 返回{viewMode === "daily" ? "今日總結" : isStandalone ? "卡片冊" : viewMode === "graph" ? "概念圖譜" : viewMode === "literature" ? "文獻庫" : "白板"}
+                  ← 返回{viewMode === "daily" ? "今日總結" : viewMode === "activity" ? "行動軌跡" : isStandalone ? "卡片冊" : viewMode === "graph" ? "概念圖譜" : viewMode === "literature" ? "文獻庫" : "白板"}
                 </button>
                 <span className="muted">
                   {selected.startsWith("note:")
@@ -939,7 +961,7 @@ export default function App() {
                     : selected.startsWith("lit:")
                       ? "文獻編輯模式"
                       : "卡片編輯模式"}
-                  （按 Esc 返回{viewMode === "daily" ? "今日總結" : isStandalone ? "卡片冊" : viewMode === "literature" ? "文獻庫" : "白板"}）
+                  （按 Esc 返回{viewMode === "daily" ? "今日總結" : viewMode === "activity" ? "行動軌跡" : isStandalone ? "卡片冊" : viewMode === "literature" ? "文獻庫" : "白板"}）
                 </span>
                 {(isStandalone || viewMode === "cards") && viewMode !== "daily" && (
                   <button

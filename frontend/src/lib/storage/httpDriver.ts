@@ -4,6 +4,9 @@ import { httpApi } from "../../api";
 import type { StorageDriver } from "./driver";
 
 export class HttpDriver implements StorageDriver {
+  getActivitySummary = httpApi.getActivitySummary;
+  getActivityFlashback = httpApi.getActivityFlashback;
+
   createCard = httpApi.createCard;
   getCard = httpApi.getCard;
   cardTitle = httpApi.cardTitle;

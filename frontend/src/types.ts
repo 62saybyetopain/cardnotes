@@ -1088,3 +1088,104 @@ export interface DailyChangesResponse {
   truncated: boolean;
 }
 
+// 行動軌跡與統計（僅電腦端 SQLite；值必須與後端 schemas.py／activity.py 一致）
+export type ActivityOrigin = "user" | "code_sync" | "sync" | "backfill";
+export type ActivityAction = "note_promote";
+
+export interface ActivityRequestContext {
+  origin?: ActivityOrigin;
+  action?: ActivityAction;
+  deviceId?: string;
+}
+
+export interface ActivityEventItem {
+  id: string;
+  logical_day: string;
+  occurred_at: string;
+  event_type: string;
+  level: 1 | 2 | 3 | 4;
+  entity_type: string;
+  entity_id: string;
+  origin: ActivityOrigin;
+  meta: Record<string, any>;
+}
+
+export interface ActivityDaySummary {
+  day: string;
+  l1_count: number;
+  l2_count: number;
+  l3_count: number;
+  l4_count: number;
+  total_count: number;
+  is_action_day: boolean;
+  events: ActivityEventItem[];
+}
+
+export interface ActivityWeekSummary {
+  week_start: string;
+  week_end: string;
+  action_days: number;
+  target_days: number;
+}
+
+export interface ActivityStockSnapshot {
+  total_cards: number;
+  curated_cards: number;
+  typed_cards: number;
+  sourced_cards: number;
+  orphan_cards: number;
+  total_links: number;
+  confirmed_links: number;
+  hypothesis_links: number;
+  reasoned_links: number;
+  relation_cards: number;
+  total_tags: number;
+  defined_tags: number;
+  total_literature: number;
+  cited_literature: number;
+  total_questions: number;
+  concluded_questions: number;
+  total_mind_nodes: number;
+  daily_reviews_done: number;
+  journals_count: number;
+}
+
+export interface ActivityDailySnapshot extends ActivityStockSnapshot {
+  day: string;
+  captured_at: string;
+}
+
+export interface ActivitySummaryResponse {
+  current_logical_day: string;
+  days: ActivityDaySummary[];
+  current_week: ActivityWeekSummary;
+  recent_weeks: ActivityWeekSummary[];
+  snapshots: ActivityDailySnapshot[];
+  stock: ActivityStockSnapshot;
+}
+
+export interface ActivityFlashbackItem {
+  id: string;
+  logical_day: string;
+  occurred_at: string;
+  event_type: string;
+  entity_type: string;
+  entity_id: string;
+  meta: Record<string, any>;
+}
+
+export interface ActivityRevisitCard {
+  id: string;
+  title: string;
+  snippet: string;
+  curation_status: CurationStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ActivityFlashbackResponse {
+  current_logical_day: string;
+  on_this_day: ActivityFlashbackItem[];
+  revisit_cards: ActivityRevisitCard[];
+}
+

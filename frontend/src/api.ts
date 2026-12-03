@@ -1,4 +1,7 @@
 import type {
+  ActivityFlashbackResponse,
+  ActivityRequestContext,
+  ActivitySummaryResponse,
   BoardCard,
   BoardData,
   BoardGroup,
@@ -67,12 +70,24 @@ export class ApiError extends Error {
 }
 
 // 所有 API 呼叫都經過這裡：非 2xx 一律丟出 ApiError，不允許靜默失敗
-async function request<T>(method: string, path: string, body?: unknown, form?: FormData): Promise<T> {
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  form?: FormData,
+  activity?: ActivityRequestContext,
+): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (activity?.origin) headers["X-Activity-Origin"] = activity.origin;
+  if (activity?.action) headers["X-Activity-Action"] = activity.action;
+  if (activity?.deviceId) headers["X-Device-Id"] = activity.deviceId;
+
   let res: Response;
   try {
     res = await fetch(`/api${path}`, {
       method,
-      headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
       body: form ?? (body !== undefined ? JSON.stringify(body) : undefined),
     });
   } catch {
@@ -99,8 +114,15 @@ const qs = (params: Record<string, string | number | boolean | undefined | null>
 };
 
 export const httpApi = {
+  // activity（行動軌跡與統計：僅電腦端 SQLite）
+  getActivitySummary: (p?: { days?: number; include_code_sync?: boolean }) =>
+    request<ActivitySummaryResponse>("GET", `/activity/summary${qs(p ?? {})}`),
+  getActivityFlashback: (limit?: number) =>
+    request<ActivityFlashbackResponse>("GET", `/activity/flashback${qs({ limit })}`),
+
   // cards
-  createCard: (tag_ids: string[] = []) => request<CardDetail>("POST", "/cards", { title: "", body: "", tag_ids }),
+  createCard: (tag_ids: string[] = [], activity?: ActivityRequestContext) =>
+    request<CardDetail>("POST", "/cards", { title: "", body: "", tag_ids }, undefined, activity),
   getCard: (id: string) => request<CardDetail>("GET", `/cards/${id}`),
   cardTitle: (id: string) => request<{ id: string; title: string }>("GET", `/cards/${id}/title`),
   cardTitles: (ids: string[]) =>
@@ -110,7 +132,8 @@ export const httpApi = {
     id: string,
     patch: { title?: string; body?: string; card_type?: CardType; curation_status?: CurationStatus; sources?: string[]; file_path?: string | null },
     expected_updated_at: string,
-  ) => request<CardDetail>("PATCH", `/cards/${id}`, { ...patch, expected_updated_at }),
+    activity?: ActivityRequestContext,
+  ) => request<CardDetail>("PATCH", `/cards/${id}`, { ...patch, expected_updated_at }, undefined, activity),
   writeCardFile: (id: string, payload: { expected_updated_at: string; force?: boolean }) =>
     request<import("./types").FileSyncResult>("POST", `/cards/${id}/file/write`, payload),
   readCardFile: (id: string) =>
