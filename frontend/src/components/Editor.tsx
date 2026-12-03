@@ -2,7 +2,7 @@
 // @depends-on ./MentionPopup.tsx (MentionPopup)
 // @depends-on ./LiteratureLibrary.tsx, ./RightPanel.tsx::LiteratureEditorPane (save／allowMention／pasteTransform：文獻編輯用的選填 prop；未傳時行為與卡片完全相同。plainPaste 目前沒有呼叫端使用，確認沒有其他呼叫端後可刪。文獻以 asEditorCard 轉接成 CardDetail，Editor 只用到 id／title／body／updated_at／warnings)
 // @depends-on ./Markdown.tsx (Markdown；parseCollapsibleDoc 重寫了 fencedRanges／splitBodySegments 的章節切分規則，改這兩個函式要同步改那邊)
-// @depends-on ./Board.tsx (匯出 CodeReplaceModal、parseAiPatchPairs、findUniqueRange、alignIndent、extractCodeBlocks、applyCodePatches、stripOuterFence、BoardReplaceFileItem 供白板純代碼比對多檔案定位取代共用)
+// @depends-on ./Board.tsx (匯出 CodeReplaceModal、parseAiPatchPairs、findUniqueRange、locatePatchPair、formatLocateError、alignIndent、extractCodeBlocks、applyCodePatches、stripOuterFence、unwrapCodeFence、scanPairsPollutions、formatPollutionFinding、repairCodePollutions、BoardReplaceFileItem 供白板純代碼比對多檔案定位取代共用)
 // @depends-on ./LiveSegmentEditor.tsx (LiveSegmentEditor, SegmentHandle；內文編輯改用 CodeMirror，位移一律是 body 的全域字元位移)
 // @depends-on ../lib/liveMarkdown.ts (編輯中的即時渲染；語法規則與 Markdown.tsx 重複一份)
 // @depends-on ../api.ts::writeCardFile／backend cards.py::write_card_file／RightPanel.tsx::FileLinkBox.handleWrite（後端寫入的是資料庫裡的內文，且要求 expected_updated_at 等於資料庫版本；所以取代後必須等 status 為 saved 才能寫檔，否則會悄悄把舊代碼寫進檔案並回報成功。FILE_CONFLICT 的確認流程與 FileLinkBox 相同，改其一要同步另一邊）
@@ -3007,7 +3007,267 @@ function normalizeCodeText(s: string): string {
 
 export interface PatchPair {
   findText: string;
+  endText?: string;
   replaceText: string;
+}
+
+export type CodePollutionKind = "url_link" | "union_order" | "broken_generic" | "jsx_quoted_expr";
+
+export interface CodePollutionIssue {
+  kind: CodePollutionKind;
+  recoverable: boolean;
+  line: number;
+  snippet: string;
+  label: string;
+}
+
+export interface PairPollutionFinding extends CodePollutionIssue {
+  fileName?: string;
+  pairIndex: number;
+  field: "find" | "start" | "end" | "replace";
+}
+
+export function unwrapCodeFence(raw: string): string {
+  const FENCE = "`".repeat(3);
+  const trimBlank = (arr: string[]): string[] => {
+    let a = arr;
+    while (a.length > 0 && a[0].trim() === "") a = a.slice(1);
+    while (a.length > 0 && a[a.length - 1].trim() === "") a = a.slice(0, -1);
+    return a;
+  };
+  const lines = trimBlank(normalizeCodeText(raw).split("\n"));
+  if (lines.length >= 2) {
+    const first = lines[0].trim();
+    const last = lines[lines.length - 1].trim();
+    if (first.startsWith(FENCE) && last.length >= 3 && last.replace(/`/g, "") === "") {
+      return trimBlank(lines.slice(1, -1)).join("\n");
+    }
+  }
+  return lines.join("\n");
+}
+
+const MD_URL_LINK_RE = /\[(https?:\/\/[^\]\s]+)\]\((https?:\/\/[^\)\s]+)\)/g;
+const UNBRACKETED_URL_LINK_RE = /(?<!\[)(https?:\/\/[^\s\]\)]+)\]\((https?:\/\/[^\s\)]+)\)/g;
+const INVERTED_UNION_RE = /<([^<>\n]*?[^\s|])\s+(null|undefined)\s*\|>/g;
+const INVERTED_UNKNOWN_RE = /<([A-Z][A-Za-z0-9_]*)\s+unknown>(?=\s*\()/g;
+const BROKEN_GENERIC_RE =
+  /(?<![<\/A-Za-z0-9_$])(Promise|Array|ReadonlyArray|Record|Map|WeakMap|ReadonlyMap|Set|WeakSet|ReadonlySet|Partial|Required|Readonly|Pick|Omit|Extract|Exclude|ReturnType|Awaited|ComponentProps)\s*(?:>|<\s*>)/g;
+const JSX_QUOTED_ATTR_RE = /\b([A-Za-z_$][\w$-]*)="\{([^"\n]+)\}"/g;
+const JSX_TEXT_ATTR_SKIP = new Set(["placeholder", "pattern", "title", "alt", "aria-label", "aria-description"]);
+
+function isCorruptedJsxExpr(attr: string, expr: string): boolean {
+  if (JSX_TEXT_ATTR_SKIP.has(attr)) return false;
+  const t = expr.trim();
+  if (!t) return false;
+  if (attr === "style" && t.startsWith("{") && t.endsWith("}")) return true;
+  if (/^on[A-Z]/.test(attr)) return true;
+  if (/^(?:\d+(?:\.\d+)?|true|false|null|undefined)$/.test(t)) return true;
+  if (/^[(![]/.test(t)) return true;
+  return /^[A-Za-z_$][\w$]*(?:(?:\?\.|\.)[A-Za-z_$][\w$]*|\([^()\n]*\))*$/.test(t);
+}
+
+function isSameLinkedUrl(label: string, href: string): boolean {
+  const cleanLabel = label.replace(/\$+$/, "");
+  const cleanHref = href.replace(/\$+$/, "");
+  return (
+    cleanLabel === cleanHref ||
+    cleanLabel.startsWith(cleanHref) ||
+    cleanHref.startsWith(cleanLabel)
+  );
+}
+
+export function scanCodePollutions(
+  rawText: string,
+  opts?: { isMarkdownFile?: boolean; isJsxFile?: boolean },
+): CodePollutionIssue[] {
+  const text = normalizeCodeText(rawText);
+  if (!text) return [];
+  const issues: CodePollutionIssue[] = [];
+  const lines = text.split("\n");
+  const isMd = Boolean(opts?.isMarkdownFile);
+  const checkJsx = opts?.isJsxFile ?? !isMd;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const lineNo = i + 1;
+
+    MD_URL_LINK_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = MD_URL_LINK_RE.exec(line)) !== null) {
+      if (!isSameLinkedUrl(m[1], m[2])) continue;
+      if (isMd && !m[1].endsWith("$")) continue;
+      issues.push({
+        kind: "url_link",
+        recoverable: true,
+        line: lineNo,
+        snippet: m[0].slice(0, 80),
+        label: "URL 被轉為 Markdown 連結",
+      });
+    }
+
+    UNBRACKETED_URL_LINK_RE.lastIndex = 0;
+    while ((m = UNBRACKETED_URL_LINK_RE.exec(line)) !== null) {
+      if (!isSameLinkedUrl(m[1], m[2])) continue;
+      issues.push({
+        kind: "url_link",
+        recoverable: true,
+        line: lineNo,
+        snippet: m[0].slice(0, 80),
+        label: "URL 被截斷為殘缺 Markdown 連結",
+      });
+    }
+
+    INVERTED_UNION_RE.lastIndex = 0;
+    while ((m = INVERTED_UNION_RE.exec(line)) !== null) {
+      issues.push({
+        kind: "union_order",
+        recoverable: true,
+        line: lineNo,
+        snippet: m[0],
+        label: "泛型聯集型別錯序（null |／undefined |）",
+      });
+    }
+
+    INVERTED_UNKNOWN_RE.lastIndex = 0;
+    while ((m = INVERTED_UNKNOWN_RE.exec(line)) !== null) {
+      issues.push({
+        kind: "union_order",
+        recoverable: true,
+        line: lineNo,
+        snippet: m[0],
+        label: "泛型預設型別漏寫等號",
+      });
+    }
+
+    if (checkJsx) {
+      JSX_QUOTED_ATTR_RE.lastIndex = 0;
+      while ((m = JSX_QUOTED_ATTR_RE.exec(line)) !== null) {
+        if (!isCorruptedJsxExpr(m[1], m[2])) continue;
+        issues.push({
+          kind: "jsx_quoted_expr",
+          recoverable: true,
+          line: lineNo,
+          snippet: m[0],
+          label: "JSX 表達式屬性遭加雙引號",
+        });
+      }
+    }
+
+    if (!isMd) {
+      BROKEN_GENERIC_RE.lastIndex = 0;
+      while ((m = BROKEN_GENERIC_RE.exec(line)) !== null) {
+        issues.push({
+          kind: "broken_generic",
+          recoverable: false,
+          line: lineNo,
+          snippet: m[0],
+          label: "泛型型別遺失（不可自動猜測，請手動補回或退回 AI 重出）",
+        });
+      }
+    }
+  }
+  return issues;
+}
+
+export function repairCodePollutions(
+  rawText: string,
+  opts?: { isMarkdownFile?: boolean; isJsxFile?: boolean },
+): { text: string; fixedCount: number } {
+  let text = rawText;
+  let fixedCount = 0;
+  const isMd = Boolean(opts?.isMarkdownFile);
+  const checkJsx = opts?.isJsxFile ?? !isMd;
+
+  text = text.replace(MD_URL_LINK_RE, (full, label: string, href: string) => {
+    if (!isSameLinkedUrl(label, href)) return full;
+    if (isMd && !label.endsWith("$")) return full;
+    fixedCount += 1;
+    return label;
+  });
+
+  text = text.replace(UNBRACKETED_URL_LINK_RE, (full, label: string, href: string) => {
+    if (!isSameLinkedUrl(label, href)) return full;
+    fixedCount += 1;
+    return label;
+  });
+
+  text = text.replace(INVERTED_UNION_RE, (_full, inner: string, nilKind: string) => {
+    fixedCount += 1;
+    return `<${inner} | ${nilKind}>`;
+  });
+
+  text = text.replace(INVERTED_UNKNOWN_RE, (_full, typeParam: string) => {
+    fixedCount += 1;
+    return `<${typeParam} = unknown>`;
+  });
+
+  if (checkJsx) {
+    text = text.replace(JSX_QUOTED_ATTR_RE, (full, attr: string, expr: string) => {
+      if (!isCorruptedJsxExpr(attr, expr)) return full;
+      fixedCount += 1;
+      return `${attr}={${expr}}`;
+    });
+  }
+
+  return { text, fixedCount };
+}
+
+export function scanPairsPollutions(
+  pairs: PatchPair[],
+  fileName?: string,
+): PairPollutionFinding[] {
+  const isMarkdownFile = Boolean(fileName && /\.md$/i.test(fileName));
+  const isJsxFile = fileName ? /\.[tj]sx$/i.test(fileName) : !isMarkdownFile;
+  const findings: PairPollutionFinding[] = [];
+  for (let i = 0; i < pairs.length; i++) {
+    const p = pairs[i];
+    const hasEnd = p.endText !== undefined;
+    const fields: Array<{ key: "find" | "start" | "end" | "replace"; val: string }> = [
+      { key: hasEnd ? "start" : "find", val: unwrapCodeFence(p.findText) },
+      ...(hasEnd ? [{ key: "end" as const, val: unwrapCodeFence(p.endText ?? "") }] : []),
+      { key: "replace", val: unwrapCodeFence(p.replaceText) },
+    ];
+    for (const f of fields) {
+      for (const issue of scanCodePollutions(f.val, { isMarkdownFile, isJsxFile })) {
+        findings.push({ ...issue, fileName, pairIndex: i, field: f.key });
+      }
+    }
+  }
+  return findings;
+}
+
+export function formatPollutionFinding(f: PairPollutionFinding): string {
+  const prefix = f.fileName ? `[${f.fileName}] ` : "";
+  const fieldLabel =
+    f.field === "start"
+      ? "定位起始"
+      : f.field === "end"
+        ? "定位結束"
+        : f.field === "replace"
+          ? "取代代碼"
+          : "定位代碼";
+  return `• ${prefix}第 ${f.pairIndex + 1} 組（${fieldLabel} 第 ${f.line} 行）${f.label}：${f.snippet}`;
+}
+
+function repairPairsPollutions(
+  pairs: PatchPair[],
+  fileName?: string,
+): { pairs: PatchPair[]; fixedCount: number } {
+  const isMarkdownFile = Boolean(fileName && /\.md$/i.test(fileName));
+  const isJsxFile = fileName ? /\.[tj]sx$/i.test(fileName) : !isMarkdownFile;
+  let fixedCount = 0;
+  const next = pairs.map((p) => {
+    const rFind = repairCodePollutions(p.findText, { isMarkdownFile, isJsxFile });
+    const rEnd = p.endText !== undefined ? repairCodePollutions(p.endText, { isMarkdownFile, isJsxFile }) : null;
+    const rRep = repairCodePollutions(p.replaceText, { isMarkdownFile, isJsxFile });
+    fixedCount += rFind.fixedCount + (rEnd?.fixedCount ?? 0) + rRep.fixedCount;
+    return {
+      findText: rFind.text,
+      ...(p.endText !== undefined ? { endText: rEnd?.text ?? "" } : {}),
+      replaceText: rRep.text,
+    };
+  });
+  return { pairs: next, fixedCount };
 }
 
 export interface BoardReplaceFileItem {
@@ -3121,7 +3381,7 @@ export function normalizeSmartPasteInput(rawInput: string): string {
   // (?![A-Za-z0-9])：避免 ts 先吃掉 tsx、js 先吃掉 jsx／json 而把代碼第一個字母切掉
   const markerLineRe = new RegExp(
     `^[ \\t]*[#*>\`\\-\\t 0-9.:：]*` +
-      `(【(?:尋找這段代碼|替換為以下代碼)】)` +
+      `(【(?:尋找這段代碼|定位起始|定位結束|替換為以下代碼)】)` +
       `\\*{0,2}` +
       `(?:[ \\t]*(?:[-–—#:：_][ \\t]*\\d+|[（(]\\d+[）)]))?` +
       `\\*{0,2}` +
@@ -3151,7 +3411,7 @@ export function normalizeSmartPasteInput(rawInput: string): string {
     }
 
     let cur = line;
-    const at = line.search(/【(?:尋找這段代碼|替換為以下代碼)】/);
+    const at = line.search(/【(?:尋找這段代碼|定位起始|定位結束|替換為以下代碼)】/);
     if (at > 0 && line.slice(0, at).replace(/[#*>`\-\t 0-9.:：]/g, "") !== "") {
       out.push(line.slice(0, at).trimEnd());
       cur = line.slice(at);
@@ -3181,13 +3441,15 @@ export function normalizeSmartPasteInput(rawInput: string): string {
 export function parseAiPatchPairs(rawInput: string): PatchPair[] {
   const text = normalizeSmartPasteInput(rawInput);
   const findMarker = "【尋找這段代碼】";
+  const startMarker = "【定位起始】";
+  const endMarker = "【定位結束】";
   const replaceMarker = "【替換為以下代碼】";
   const FENCE = "`".repeat(3);
   const lines = text.split("\n");
 
   const isMarkerLine = (t: string, marker: string): boolean =>
     t === marker || (t.startsWith(marker) && /^[（(].*[）)]$/.test(t.slice(marker.length).trim()));
-  const marks: { kind: "find" | "replace"; line: number }[] = [];
+  const marks: { kind: "find" | "start" | "end" | "replace"; line: number }[] = [];
   let fenceLen = 0;
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i].trim();
@@ -3202,6 +3464,8 @@ export function parseAiPatchPairs(rawInput: string): PatchPair[] {
       continue;
     }
     if (isMarkerLine(t, findMarker)) marks.push({ kind: "find", line: i });
+    else if (isMarkerLine(t, startMarker)) marks.push({ kind: "start", line: i });
+    else if (isMarkerLine(t, endMarker)) marks.push({ kind: "end", line: i });
     else if (isMarkerLine(t, replaceMarker)) marks.push({ kind: "replace", line: i });
   }
 
@@ -3230,54 +3494,167 @@ export function parseAiPatchPairs(rawInput: string): PatchPair[] {
   const pairs: PatchPair[] = [];
   let m = 0;
   while (m < marks.length) {
-    const rm = marks[m + 1];
-    if (marks[m].kind !== "find" || !rm || rm.kind !== "replace") {
+    const cur = marks[m];
+    if (cur.kind === "find") {
+      const rm = marks[m + 1];
+      if (!rm || rm.kind !== "replace") {
+        m++;
+        continue;
+      }
+      const nextIdx = marks.findIndex((x, k) => k > m + 1 && (x.kind === "find" || x.kind === "start"));
+      const segEnd = nextIdx >= 0 ? marks[nextIdx].line : lines.length;
+      const findBody = takeBody(cur.line + 1, rm.line);
+      const replaceBody = takeBody(rm.line + 1, segEnd);
+      if (findBody.trim().length > 0) {
+        pairs.push({ findText: findBody, replaceText: replaceBody });
+      }
+      m = nextIdx >= 0 ? nextIdx : marks.length;
+    } else if (cur.kind === "start") {
+      const em = marks[m + 1];
+      const rm = marks[m + 2];
+      if (!em || em.kind !== "end" || !rm || rm.kind !== "replace") {
+        m++;
+        continue;
+      }
+      const nextIdx = marks.findIndex((x, k) => k > m + 2 && (x.kind === "find" || x.kind === "start"));
+      const segEnd = nextIdx >= 0 ? marks[nextIdx].line : lines.length;
+      const startBody = takeBody(cur.line + 1, em.line);
+      const endBody = takeBody(em.line + 1, rm.line);
+      const replaceBody = takeBody(rm.line + 1, segEnd);
+      if (startBody.trim().length > 0 || endBody.trim().length > 0) {
+        pairs.push({ findText: startBody, endText: endBody, replaceText: replaceBody });
+      }
+      m = nextIdx >= 0 ? nextIdx : marks.length;
+    } else {
       m++;
-      continue;
     }
-    const nextIdx = marks.findIndex((x, k) => k > m + 1 && x.kind === "find");
-    const segEnd = nextIdx >= 0 ? marks[nextIdx].line : lines.length;
-
-    const findBody = takeBody(marks[m].line + 1, rm.line);
-    const replaceBody = takeBody(rm.line + 1, segEnd);
-    if (findBody.trim().length > 0) {
-      pairs.push({ findText: findBody, replaceText: replaceBody });
-    }
-    m = nextIdx >= 0 ? nextIdx : marks.length;
   }
 
   return pairs;
 }
 
-export function findUniqueRange(
-  source: string,
-  target: string,
-): { status: "ok"; start: number; end: number } | { status: "not_found" } | { status: "ambiguous"; count: number } {
-  if (!target) return { status: "not_found" };
+export type FindUniqueResult =
+  | { status: "ok"; start: number; end: number }
+  | { status: "not_found"; diagnostic?: string }
+  | { status: "ambiguous"; count: number };
+
+export type LocatePatchResult =
+  | { status: "ok"; start: number; end: number }
+  | { status: "empty"; part: "find" | "end" }
+  | { status: "not_found"; part: "find" | "start" | "end"; diagnostic?: string }
+  | { status: "ambiguous"; part: "find" | "start" | "end"; count: number };
+
+function buildNormalizedIndexMap(raw: string): { text: string; toRaw: number[] | null } {
+  if (!raw.includes("\r") && !raw.includes("\u00A0")) {
+    return { text: raw, toRaw: null };
+  }
+  const chars: string[] = [];
+  const toRaw: number[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    toRaw.push(i);
+    if (ch === "\r") {
+      chars.push("\n");
+      if (raw[i + 1] === "\n") i += 1;
+    } else if (ch === "\u00A0") {
+      chars.push(" ");
+    } else {
+      chars.push(ch);
+    }
+  }
+  toRaw.push(raw.length);
+  return { text: chars.join(""), toRaw };
+}
+
+function diagnoseFirstDivergence(srcLines: string[], tgtLines: string[]): string {
+  const tgtNonBlank = tgtLines
+    .map((l, i) => ({ idx: i, trimmed: l.trim() }))
+    .filter((x) => x.trimmed.length > 0);
+  if (tgtNonBlank.length === 0) return "定位代碼為空白";
+
+  const candidates = new Set<number>();
+  const first = tgtNonBlank[0];
+  for (let i = 0; i < srcLines.length; i++) {
+    if (srcLines[i].trim() === first.trimmed) {
+      candidates.add(Math.max(0, i - first.idx));
+    }
+  }
+  if (candidates.size === 0 && tgtNonBlank.length >= 2) {
+    const second = tgtNonBlank[1];
+    const last = tgtNonBlank[tgtNonBlank.length - 1];
+    for (let i = 0; i < srcLines.length; i++) {
+      const t = srcLines[i].trim();
+      if (t === second.trimmed) candidates.add(Math.max(0, i - second.idx));
+      if (t === last.trimmed) candidates.add(Math.max(0, i - last.idx));
+    }
+  }
+
+  if (candidates.size === 0) {
+    return `原檔中找不到定位首行「${first.trimmed.slice(0, 60)}」`;
+  }
+
+  let bestScore = -1;
+  let bestStart = 0;
+  let bestDivJ = 0;
+  for (const startIdx of candidates) {
+    let score = 0;
+    let firstDiv = -1;
+    for (let j = 0; j < tgtLines.length; j++) {
+      const sLine = startIdx + j < srcLines.length ? srcLines[startIdx + j].trim() : null;
+      const tLine = tgtLines[j].trim();
+      if (sLine === tLine) {
+        score += 1;
+      } else if (firstDiv < 0) {
+        firstDiv = j;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestStart = startIdx;
+      bestDivJ = firstDiv >= 0 ? firstDiv : tgtLines.length - 1;
+    }
+  }
+
+  const srcLineNum = bestStart + bestDivJ + 1;
+  const srcPreview =
+    bestStart + bestDivJ < srcLines.length
+      ? `「${srcLines[bestStart + bestDivJ].trim().slice(0, 50)}」`
+      : "（已達檔案結尾）";
+  const tgtPreview = `「${tgtLines[bestDivJ].trim().slice(0, 50)}」`;
+  return `最接近區段始於原檔第 ${bestStart + 1} 行，首次分岔在原檔第 ${srcLineNum} 行（定位第 ${bestDivJ + 1} 行）：原檔${srcPreview} ≠ 定位${tgtPreview}`;
+}
+
+export function findUniqueRange(source: string, target: string): FindUniqueResult {
+  const tgt = normalizeCodeText(target);
+  if (!tgt) return { status: "not_found" };
+  const { text: src, toRaw } = buildNormalizedIndexMap(source);
+  const mapRange = (start: number, end: number): FindUniqueResult => ({
+    status: "ok",
+    start: toRaw ? toRaw[start] : start,
+    end: toRaw ? toRaw[end] : end,
+  });
+
   // Stage 1: 直接精確字串比對
   let count = 0;
   let firstIdx = -1;
   let pos = 0;
-  while (pos <= source.length) {
-    const idx = source.indexOf(target, pos);
+  while (pos <= src.length) {
+    const idx = src.indexOf(tgt, pos);
     if (idx < 0) break;
     if (count === 0) firstIdx = idx;
     count += 1;
-    pos = idx + Math.max(1, target.length);
+    pos = idx + Math.max(1, tgt.length);
   }
   if (count === 1) {
-    return { status: "ok", start: firstIdx, end: firstIdx + target.length };
+    return mapRange(firstIdx, firstIdx + tgt.length);
   }
   if (count > 1) {
     return { status: "ambiguous", count };
   }
 
   // 建立行位移索引
-  const srcLines = source.split("\n");
-  const tgtLines = target.split("\n");
-  if (tgtLines.length === 0 || tgtLines.length > srcLines.length) {
-    return { status: "not_found" };
-  }
+  const srcLines = src.split("\n");
+  const tgtLines = tgt.split("\n");
   const lineOffsets: number[] = [];
   let acc = 0;
   for (let i = 0; i < srcLines.length; i++) {
@@ -3285,57 +3662,138 @@ export function findUniqueRange(
     acc += srcLines[i].length + 1;
   }
 
-  // Stage 2: 忽略每行行尾多餘空白比對
-  const stage2Matches: { start: number; end: number }[] = [];
-  for (let i = 0; i <= srcLines.length - tgtLines.length; i++) {
-    let match = true;
-    for (let j = 0; j < tgtLines.length; j++) {
-      if (srcLines[i + j].trimEnd() !== tgtLines[j].trimEnd()) {
-        match = false;
-        break;
+  if (tgtLines.length > 0 && tgtLines.length <= srcLines.length) {
+    // Stage 2: 忽略每行行尾多餘空白比對
+    const stage2Matches: { start: number; end: number }[] = [];
+    for (let i = 0; i <= srcLines.length - tgtLines.length; i++) {
+      let match = true;
+      for (let j = 0; j < tgtLines.length; j++) {
+        if (srcLines[i + j].trimEnd() !== tgtLines[j].trimEnd()) {
+          match = false;
+          break;
+        }
+      }
+      if (match) {
+        const startOffset = lineOffsets[i];
+        const lastLineIdx = i + tgtLines.length - 1;
+        const endOffset = lineOffsets[lastLineIdx] + srcLines[lastLineIdx].length;
+        stage2Matches.push({ start: startOffset, end: endOffset });
       }
     }
-    if (match) {
-      const startOffset = lineOffsets[i];
-      const lastLineIdx = i + tgtLines.length - 1;
-      const endOffset = lineOffsets[lastLineIdx] + srcLines[lastLineIdx].length;
-      stage2Matches.push({ start: startOffset, end: endOffset });
+
+    if (stage2Matches.length === 1) {
+      return mapRange(stage2Matches[0].start, stage2Matches[0].end);
     }
-  }
+    if (stage2Matches.length > 1) {
+      return { status: "ambiguous", count: stage2Matches.length };
+    }
 
-  if (stage2Matches.length === 1) {
-    return { status: "ok", start: stage2Matches[0].start, end: stage2Matches[0].end };
-  }
-  if (stage2Matches.length > 1) {
-    return { status: "ambiguous", count: stage2Matches.length };
-  }
-
-  // Stage 3: 智慧縮排容錯比對（解決反白複製第一行前綴空格遺失、或整體縮排層級不同的問題）
-  const stage3Matches: { start: number; end: number }[] = [];
-  for (let i = 0; i <= srcLines.length - tgtLines.length; i++) {
-    let match = true;
-    for (let j = 0; j < tgtLines.length; j++) {
-      if (srcLines[i + j].trim() !== tgtLines[j].trim()) {
-        match = false;
-        break;
+    // Stage 3: 智慧縮排容錯比對（解決反白複製第一行前綴空格遺失、或整體縮排層級不同的問題）
+    const stage3Matches: { start: number; end: number }[] = [];
+    for (let i = 0; i <= srcLines.length - tgtLines.length; i++) {
+      let match = true;
+      for (let j = 0; j < tgtLines.length; j++) {
+        if (srcLines[i + j].trim() !== tgtLines[j].trim()) {
+          match = false;
+          break;
+        }
+      }
+      if (match) {
+        const startOffset = lineOffsets[i];
+        const lastLineIdx = i + tgtLines.length - 1;
+        const endOffset = lineOffsets[lastLineIdx] + srcLines[lastLineIdx].length;
+        stage3Matches.push({ start: startOffset, end: endOffset });
       }
     }
-    if (match) {
-      const startOffset = lineOffsets[i];
-      const lastLineIdx = i + tgtLines.length - 1;
-      const endOffset = lineOffsets[lastLineIdx] + srcLines[lastLineIdx].length;
-      stage3Matches.push({ start: startOffset, end: endOffset });
+
+    if (stage3Matches.length === 1) {
+      return mapRange(stage3Matches[0].start, stage3Matches[0].end);
+    }
+    if (stage3Matches.length > 1) {
+      return { status: "ambiguous", count: stage3Matches.length };
     }
   }
 
-  if (stage3Matches.length === 1) {
-    return { status: "ok", start: stage3Matches[0].start, end: stage3Matches[0].end };
-  }
-  if (stage3Matches.length > 1) {
-    return { status: "ambiguous", count: stage3Matches.length };
+  const srcNonBlank = srcLines
+    .map((l, idx) => ({ idx, trimmed: l.trim() }))
+    .filter((x) => x.trimmed.length > 0);
+  const tgtNonBlank = tgtLines.map((l) => l.trim()).filter((t) => t.length > 0);
+  if (tgtNonBlank.length > 0 && tgtNonBlank.length <= srcNonBlank.length) {
+    const stage4Matches: { start: number; end: number }[] = [];
+    for (let i = 0; i <= srcNonBlank.length - tgtNonBlank.length; i++) {
+      let match = true;
+      for (let j = 0; j < tgtNonBlank.length; j++) {
+        if (srcNonBlank[i + j].trimmed !== tgtNonBlank[j]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) {
+        const firstSrcLine = srcNonBlank[i].idx;
+        const lastSrcLine = srcNonBlank[i + tgtNonBlank.length - 1].idx;
+        const startOffset = lineOffsets[firstSrcLine];
+        const endOffset = lineOffsets[lastSrcLine] + srcLines[lastSrcLine].length;
+        stage4Matches.push({ start: startOffset, end: endOffset });
+      }
+    }
+    if (stage4Matches.length === 1) {
+      return mapRange(stage4Matches[0].start, stage4Matches[0].end);
+    }
+    if (stage4Matches.length > 1) {
+      return { status: "ambiguous", count: stage4Matches.length };
+    }
   }
 
-  return { status: "not_found" };
+  return { status: "not_found", diagnostic: diagnoseFirstDivergence(srcLines, tgtLines) };
+}
+
+export function locatePatchPair(source: string, pair: PatchPair): LocatePatchResult {
+  const cleanFind = unwrapCodeFence(pair.findText);
+  if (!cleanFind.trim()) return { status: "empty", part: "find" };
+
+  if (pair.endText === undefined) {
+    const loc = findUniqueRange(source, cleanFind);
+    if (loc.status === "ok") return loc;
+    if (loc.status === "ambiguous") return { status: "ambiguous", part: "find", count: loc.count };
+    return { status: "not_found", part: "find", diagnostic: loc.diagnostic };
+  }
+
+  const cleanEnd = unwrapCodeFence(pair.endText);
+  if (!cleanEnd.trim()) return { status: "empty", part: "end" };
+
+  const startLoc = findUniqueRange(source, cleanFind);
+  if (startLoc.status === "ambiguous") {
+    return { status: "ambiguous", part: "start", count: startLoc.count };
+  }
+  if (startLoc.status === "not_found") {
+    return { status: "not_found", part: "start", diagnostic: startLoc.diagnostic };
+  }
+
+  const afterStart = source.slice(startLoc.end);
+  const endLoc = findUniqueRange(afterStart, cleanEnd);
+  if (endLoc.status === "ambiguous") {
+    return { status: "ambiguous", part: "end", count: endLoc.count };
+  }
+  if (endLoc.status === "not_found") {
+    const beforeLoc = findUniqueRange(source.slice(0, startLoc.end), cleanEnd);
+    const diag =
+      beforeLoc.status !== "not_found"
+        ? "【定位結束】出現在【定位起始】之前或與其重疊，請確認起訖順序"
+        : endLoc.diagnostic;
+    return { status: "not_found", part: "end", diagnostic: diag };
+  }
+
+  return { status: "ok", start: startLoc.start, end: startLoc.end + endLoc.end };
+}
+
+export function formatLocateError(loc: Exclude<LocatePatchResult, { status: "ok" }>): string {
+  const partName =
+    loc.part === "start" ? "【定位起始】" : loc.part === "end" ? "【定位結束】" : "【定位代碼】";
+  if (loc.status === "empty") return `${partName}不可為空白`;
+  if (loc.status === "ambiguous") {
+    return `${partName}在原版中出現了 ${loc.count} 處重複匹配，無法唯一鎖定。請多包含前後 1～2 行上下文。`;
+  }
+  return `找不到指定的${partName}（匹配 0 處）${loc.diagnostic ? `。${loc.diagnostic}` : ""}`;
 }
 
 // 智慧縮排對齊：若原代碼具有前綴縮排，但貼上的取代代碼第一行缺少縮排，自動對齊原版縮排深度
@@ -3364,28 +3822,11 @@ export function applyCodePatches(
   let working = normalizeCodeText(originalCode);
   for (let i = 0; i < pairs.length; i++) {
     const p = pairs[i];
-    const cleanFind = stripOuterFence(p.findText);
-    const cleanReplace = stripOuterFence(p.replaceText);
+    const cleanReplace = unwrapCodeFence(p.replaceText);
     const tag = pairs.length > 1 ? "第 " + String(i + 1) + " 組修改：" : "";
-    if (!cleanFind.trim()) {
-      return { ok: false, error: tag + "定位代碼不可為空白" };
-    }
-    const loc = findUniqueRange(working, cleanFind);
-    if (loc.status === "not_found") {
-      return {
-        ok: false,
-        error: tag + "在原版代碼中找不到指定的【定位代碼】（匹配 0 處）。請確認是否選錯代碼塊，或定位代碼是否被截斷。",
-      };
-    }
-    if (loc.status === "ambiguous") {
-      return {
-        ok: false,
-        error:
-          tag +
-          "【定位代碼】在原版中出現了 " +
-          String(loc.count) +
-          " 處，無法唯一鎖定。請在定位代碼中多包含前後 1～2 行上下文。",
-      };
+    const loc = locatePatchPair(working, p);
+    if (loc.status !== "ok") {
+      return { ok: false, error: tag + formatLocateError(loc) };
     }
     const matchedSource = working.slice(loc.start, loc.end);
     const alignedReplace = alignIndent(matchedSource, cleanReplace);
@@ -3476,8 +3917,72 @@ export function CodeReplaceModal(props: {
   const updateCurrentPair = (nextFind: string, nextReplace: string) => {
     setActivePairs((prev) => {
       const next = [...prev];
-      next[currentPairIdx] = { findText: nextFind, replaceText: nextReplace };
+      const existing = next[currentPairIdx];
+      next[currentPairIdx] = {
+        ...(existing?.endText !== undefined ? { endText: existing.endText } : {}),
+        findText: nextFind,
+        replaceText: nextReplace,
+      };
       return next;
+    });
+  };
+
+  const updateCurrentEndText = (nextEnd: string) => {
+    setActivePairs((prev) => {
+      const next = [...prev];
+      const existing = next[currentPairIdx] ?? { findText: "", replaceText: "" };
+      next[currentPairIdx] = { ...existing, endText: nextEnd };
+      return next;
+    });
+    setFeedback(null);
+  };
+
+  const toggleCurrentAnchorMode = () => {
+    setActivePairs((prev) => {
+      const next = [...prev];
+      const existing = next[currentPairIdx] ?? { findText: "", replaceText: "" };
+      if (existing.endText !== undefined) {
+        next[currentPairIdx] = { findText: existing.findText, replaceText: existing.replaceText };
+      } else {
+        next[currentPairIdx] = { ...existing, endText: "" };
+      }
+      return next;
+    });
+    setFeedback(null);
+  };
+
+  const modalPollutions = useMemo<PairPollutionFinding[]>(() => {
+    if (isBoardMode) {
+      return fileEntries.flatMap((f) => scanPairsPollutions(f.pairs, f.fileName));
+    }
+    const targetFileName = selectedBlock ? selectedBlock.label : newBlockName.trim();
+    return scanPairsPollutions(pairs, targetFileName);
+  }, [isBoardMode, fileEntries, pairs, selectedBlock, newBlockName]);
+
+  const hasRecoverablePollutions = modalPollutions.some((p) => p.recoverable);
+
+  const handleRepairModalPollutions = () => {
+    if (isBoardMode) {
+      let totalFixed = 0;
+      setFileEntries((prev) =>
+        prev.map((f) => {
+          const r = repairPairsPollutions(f.pairs, f.fileName);
+          totalFixed += r.fixedCount;
+          return r.fixedCount > 0 ? { ...f, pairs: r.pairs, completed: false } : f;
+        }),
+      );
+      setFeedback({
+        kind: "ok",
+        msg: `已還原 ${totalFixed} 處已知 AI 污染，請檢視左右編輯框內容後再執行測試或套用。`,
+      });
+      return;
+    }
+    const targetFileName = selectedBlock ? selectedBlock.label : newBlockName.trim();
+    const r = repairPairsPollutions(pairs, targetFileName);
+    setPairs(r.pairs);
+    setFeedback({
+      kind: "ok",
+      msg: `已還原 ${r.fixedCount} 處已知 AI 污染，請檢視左右編輯框內容後再執行測試或套用。`,
     });
   };
 
@@ -3550,14 +4055,13 @@ export function CodeReplaceModal(props: {
 
         for (let i = 0; i < parsedPairs.length; i++) {
           const p = parsedPairs[i];
-          const cleanFind = stripOuterFence(p.findText);
-          const cleanReplace = stripOuterFence(p.replaceText);
-          if (!cleanFind.trim()) continue;
+          const cleanReplace = unwrapCodeFence(p.replaceText);
+          if (!unwrapCodeFence(p.findText).trim()) continue;
 
           const okIndices: number[] = [];
           const ambIndices: number[] = [];
           for (let fIdx = 0; fIdx < fileEntries.length; fIdx++) {
-            const loc = findUniqueRange(workingSources[fIdx], cleanFind);
+            const loc = locatePatchPair(workingSources[fIdx], p);
             if (loc.status === "ok") okIndices.push(fIdx);
             else if (loc.status === "ambiguous") ambIndices.push(fIdx);
           }
@@ -3574,7 +4078,7 @@ export function CodeReplaceModal(props: {
             unassigned.push({ pair: p });
           } else {
             const targetIdx = okIndices[0];
-            const loc = findUniqueRange(workingSources[targetIdx], cleanFind);
+            const loc = locatePatchPair(workingSources[targetIdx], p);
             if (loc.status === "ok") {
               const matchedSource = workingSources[targetIdx].slice(loc.start, loc.end);
               workingSources[targetIdx] =
@@ -3649,6 +4153,15 @@ export function CodeReplaceModal(props: {
   };
 
   const handleVerifyAllFiles = () => {
+    if (modalPollutions.length > 0) {
+      setFeedback({
+        kind: "err",
+        msg: `偵測到 ${modalPollutions.length} 處 AI 複製污染，請先還原或手動修正後再驗證：`,
+        details: modalPollutions.map(formatPollutionFinding),
+      });
+      return;
+    }
+
     if (isBoardMode) {
       const details: string[] = [];
       let firstErrorFileIdx = -1;
@@ -3680,25 +4193,20 @@ export function CodeReplaceModal(props: {
         for (let pIdx = 0; pIdx < validPairs.length; pIdx++) {
           totalPairs++;
           const p = validPairs[pIdx];
-          const cleanFind = stripOuterFence(p.findText);
-          const cleanReplace = stripOuterFence(p.replaceText);
-          const loc = findUniqueRange(working, cleanFind);
+          const cleanReplace = unwrapCodeFence(p.replaceText);
+          const loc = locatePatchPair(working, p);
 
-          if (loc.status === "not_found") {
-            details.push(`• [${entry.fileName}] 第 ${pIdx + 1} 組：找不到指定代碼（匹配 0 處）`);
-            if (firstErrorFileIdx < 0) {
-              firstErrorFileIdx = fIdx;
-              firstErrorPairIdx = pIdx;
-            }
-          } else if (loc.status === "ambiguous") {
-            details.push(`• [${entry.fileName}] 第 ${pIdx + 1} 組：出現 ${loc.count} 處重複匹配，無法唯一鎖定`);
+          if (loc.status !== "ok") {
+            details.push(`• [${entry.fileName}] 第 ${pIdx + 1} 組：${formatLocateError(loc)}`);
             if (firstErrorFileIdx < 0) {
               firstErrorFileIdx = fIdx;
               firstErrorPairIdx = pIdx;
             }
           } else {
             const lineNum = working.slice(0, loc.start).split("\n").length;
-            details.push(`• [${entry.fileName}] 第 ${pIdx + 1} 組：唯一匹配（約第 ${lineNum} 行，長度 ${cleanFind.length} 字元）`);
+            const matchedLen = loc.end - loc.start;
+            const modeTag = p.endText !== undefined ? "頭尾錨點範圍" : "唯一匹配";
+            details.push(`• [${entry.fileName}] 第 ${pIdx + 1} 組：${modeTag}（約第 ${lineNum} 行，涵蓋 ${matchedLen} 字元）`);
             const matchedSource = working.slice(loc.start, loc.end);
             working = working.slice(0, loc.start) + alignIndent(matchedSource, cleanReplace) + working.slice(loc.end);
           }
@@ -3741,19 +4249,17 @@ export function CodeReplaceModal(props: {
 
     for (let i = 0; i < validPairs.length; i++) {
       const p = validPairs[i];
-      const cleanFind = stripOuterFence(p.findText);
-      const cleanReplace = stripOuterFence(p.replaceText);
-      const loc = findUniqueRange(working, cleanFind);
+      const cleanReplace = unwrapCodeFence(p.replaceText);
+      const loc = locatePatchPair(working, p);
 
-      if (loc.status === "not_found") {
-        details.push(`• 第 ${i + 1} 組：找不到指定代碼（匹配 0 處）`);
-        hasError = true;
-      } else if (loc.status === "ambiguous") {
-        details.push(`• 第 ${i + 1} 組：出現 ${loc.count} 處重複匹配，無法唯一鎖定`);
+      if (loc.status !== "ok") {
+        details.push(`• 第 ${i + 1} 組：${formatLocateError(loc)}`);
         hasError = true;
       } else {
         const lineNum = working.slice(0, loc.start).split("\n").length;
-        details.push(`• 第 ${i + 1} 組：唯一匹配（約第 ${lineNum} 行，長度 ${cleanFind.length} 字元）`);
+        const matchedLen = loc.end - loc.start;
+        const modeTag = p.endText !== undefined ? "頭尾錨點範圍" : "唯一匹配";
+        details.push(`• 第 ${i + 1} 組：${modeTag}（約第 ${lineNum} 行，涵蓋 ${matchedLen} 字元）`);
         const matchedSource = working.slice(loc.start, loc.end);
         working = working.slice(0, loc.start) + alignIndent(matchedSource, cleanReplace) + working.slice(loc.end);
       }
@@ -3775,6 +4281,15 @@ export function CodeReplaceModal(props: {
   };
 
   const handleExecute = async () => {
+    if (modalPollutions.length > 0) {
+      setFeedback({
+        kind: "err",
+        msg: `偵測到 ${modalPollutions.length} 處 AI 複製污染，已禁止套用取代，請先修正後再執行：`,
+        details: modalPollutions.map(formatPollutionFinding),
+      });
+      return;
+    }
+
     if (isBoardMode && onApplyBoardFiles) {
       if (executing) return;
       for (let fIdx = 0; fIdx < fileEntries.length; fIdx++) {
@@ -3883,7 +4398,16 @@ export function CodeReplaceModal(props: {
   };
 
   const handleClearCurrent = () => {
-    updateCurrentPair("", "");
+    setActivePairs((prev) => {
+      const next = [...prev];
+      const existing = next[currentPairIdx];
+      next[currentPairIdx] = {
+        ...(existing?.endText !== undefined ? { endText: "" } : {}),
+        findText: "",
+        replaceText: "",
+      };
+      return next;
+    });
     setFeedback(null);
   };
 
@@ -4151,29 +4675,78 @@ export function CodeReplaceModal(props: {
             </div>
           )}
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, flex: 1, minHeight: 260 }}>
-            <label className="field-row" style={{ margin: 0, display: "flex", flexDirection: "column", height: "100%" }}>
-              <span className="muted">
-                定位代碼（{currentDisplayFileName} · 第 {currentPairIdx + 1}/{activePairs.length} 組）：
-              </span>
+          <div
+            style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, flex: 1, minHeight: 260 }}
+          >
+            <div
+              style={{ display: "flex", flexDirection: "column", gap: 8, height: "100%" }}
+            >
+              <div
+                style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
+              >
+                <span className="muted">
+                  {currentPair.endText !== undefined ? "定位起始" : "定位代碼"}（{currentDisplayFileName} · 第 {currentPairIdx + 1}/{activePairs.length} 組）：
+                </span>
+                <button
+                  type="button"
+                  style={{ fontSize: 11, padding: "2px 8px" }}
+                  onClick={toggleCurrentAnchorMode}
+                  title="長段落可切換為頭尾錨點模式，只填前後 2～4 行即可鎖定整個區段"
+                >
+                  {currentPair.endText !== undefined ? "切回整段定位" : "改用頭尾錨點（起始／結束）"}
+                </button>
+              </div>
               <textarea
-                rows={12}
+                rows={currentPair.endText !== undefined ? 6 : 12}
                 value={currentPair.findText}
                 onChange={(e) => handleFindChange(e.target.value)}
-                placeholder="要被取代的舊代碼片段..."
+                placeholder={
+                  currentPair.endText !== undefined
+                    ? "要取代區段的開頭 2～4 行（唯一即可）..."
+                    : "要被取代的舊代碼片段..."
+                }
                 style={{
                   fontFamily: "monospace",
                   fontSize: 12,
                   resize: "vertical",
                   flex: 1,
-                  minHeight: 200,
+                  minHeight: currentPair.endText !== undefined ? 96 : 200,
                   width: "100%",
                   boxSizing: "border-box",
                   lineHeight: 1.45,
                 }}
               />
-            </label>
-            <label className="field-row" style={{ margin: 0, display: "flex", flexDirection: "column", height: "100%" }}>
+              {currentPair.endText !== undefined && (
+                <label
+                  className="field-row"
+                  style={{ margin: 0, display: "flex", flexDirection: "column", flex: 1 }}
+                >
+                  <span className="muted">
+                    定位結束（含此段至結尾都會被取代）：
+                  </span>
+                  <textarea
+                    rows={6}
+                    value={currentPair.endText}
+                    onChange={(e) => updateCurrentEndText(e.target.value)}
+                    placeholder="要取代區段的結尾 2～4 行（位於定位起始之後且唯一）..."
+                    style={{
+                      fontFamily: "monospace",
+                      fontSize: 12,
+                      resize: "vertical",
+                      flex: 1,
+                      minHeight: 96,
+                      width: "100%",
+                      boxSizing: "border-box",
+                      lineHeight: 1.45,
+                    }}
+                  />
+                </label>
+              )}
+            </div>
+            <label
+              className="field-row"
+              style={{ margin: 0, display: "flex", flexDirection: "column", height: "100%" }}
+            >
               <span className="muted">
                 取代代碼（{currentDisplayFileName} · 第 {currentPairIdx + 1}/{activePairs.length} 組）：
               </span>
@@ -4196,6 +4769,41 @@ export function CodeReplaceModal(props: {
             </label>
           </div>
         </div>
+
+        {modalPollutions.length > 0 && (
+          <div
+            className="banner danger"
+            role="alert"
+            style={{ marginTop: 8, alignItems: "flex-start", gap: 10 }}
+          >
+            <AlertTriangleStrokeIcon size={15} />
+            <div style={{ flex: 1 }}>
+              <div
+                style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}
+              >
+                <strong>
+                  偵測到 {modalPollutions.length} 處 AI 複製污染（禁止套用取代，避免寫入壞碼）：
+                </strong>
+                {hasRecoverablePollutions && (
+                  <button
+                    type="button"
+                    style={{ fontSize: 12, padding: "2px 8px" }}
+                    onClick={handleRepairModalPollutions}
+                  >
+                    🔧 一鍵還原已知 AI 污染
+                  </button>
+                )}
+              </div>
+              <div
+                style={{ marginTop: 4, fontSize: 12, fontFamily: "monospace", lineHeight: 1.5, maxHeight: 110, overflowY: "auto" }}
+              >
+                {modalPollutions.map((p, idx) => (
+                  <div key={idx}>{formatPollutionFinding(p)}</div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
 
         {feedback && (
           <div

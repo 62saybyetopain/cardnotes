@@ -181,6 +181,15 @@ details.ch>summary{color:var(--text)}
 .qnav-menu button.done{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
 .qnav-menu button.ok{background:color-mix(in srgb,var(--ok) 22%,var(--panel));border-color:var(--ok);color:var(--ok)}
 .qnav-menu button.ng{background:color-mix(in srgb,var(--danger) 20%,var(--panel));border-color:var(--danger);color:var(--danger)}
+.ed{margin-top:10px;padding-top:8px;border-top:1px dashed var(--line)}
+.emtool{position:fixed;right:16px;bottom:calc(62px + env(safe-area-inset-bottom,0px));z-index:8;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.emtool-btn{background:var(--card);color:var(--accent);border:1.5px solid var(--accent);font-weight:600;font-size:13px;padding:7px 14px;border-radius:20px;box-shadow:0 3px 12px rgba(0,0,0,.25)}
+.emtool-btn.on{background:var(--accent);color:#fff}
+.emtool-panel{width:min(460px,calc(100vw - 32px));max-height:min(72vh,calc(100vh - 130px));overflow-y:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.35);padding:12px 14px}
+.emtool-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.emtool-sec{margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)}
+.emtool-hd+.emtool-sec{margin-top:0;padding-top:0;border-top:0}
+.emtool-panel .fig{max-height:200px;object-fit:contain}
 .bk-bar{display:flex;flex-direction:column;gap:8px;padding:12px;margin:0 0 14px;background:var(--card);border:1px solid var(--line);border-radius:10px}
 .bk-bar select{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:3px 8px}
 .bk-badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600;border:1px solid var(--line);color:var(--muted);margin-right:4px}
@@ -1035,7 +1044,7 @@ const SCENE=(()=>{
   const spout = [];
   const FLIP_MS = 300000;
   const BREACH_SC = 0.5, BREACH_K = BREACH_SC / 2.85, BREACH_WL = SEA_Y + 3;
-  const BREACH_END = 6.45, BREACH_CHECK = 60, BREACH_CHANCE = 0.01;
+  const BREACH_END = 6.45, BREACH_CHECK = 60, BREACH_CHANCE = 0.005;
   const BREACH_PAL = { d: '#1a232b', m: '#2f3f4e', s: '#4f6578', b: '#788fa1', l: '#b2c5d2', w: '#eef6fa' };
   let breach = null, breachPending = false, breachAcc = 0, breachSprites = null;
   const TICKET_KEY = 'exam-breach-tickets', TICKET_VER_KEY = 'exam-breach-tickets-v2';
@@ -3288,7 +3297,7 @@ const vImport=()=>'<header><h2>匯入考卷</h2><button data-a="home">返回</bu
 const iss=p=>{
   const a=p.issues||[];if(!a.length)return'<p class="hint">自動檢查：沒有發現問題。</p>';
   const e=a.filter(i=>i.lv==='e').length;
-  return'<details><summary>自動檢查：'+e+' 個錯誤、'+(a.length-e)+' 個提醒</summary>'+a.map(i=>'<div>'+(i.lv==='e'?'✗':'⚠')+' 第 '+i.no+' 題：'+esc(i.m)+(/缺少這個題號|答案表有/.test(i.m)?' <button class="ghost" data-a="addq" data-no="'+i.no+'">＋建立第 '+i.no+' 題</button>':'')+'</div>').join('')+'<label class="btn">補匯入圖片<input type="file" multiple accept="image/*" data-supp hidden></label></details>';
+  return'<details open><summary>自動檢查：'+e+' 個錯誤、'+(a.length-e)+' 個提醒</summary>'+a.map(i=>'<div>'+(i.lv==='e'?'✗':'⚠')+' 第 '+i.no+' 題：'+esc(i.m)+(/缺少這個題號|答案表有/.test(i.m)?' <button class="ghost" data-a="addq" data-no="'+i.no+'">＋建立第 '+i.no+' 題</button>':'')+'</div>').join('')+'<label class="btn">補匯入圖片<input type="file" multiple accept="image/*" data-supp hidden></label></details>';
 };
 // 原因：MinerU 的圖片檔名是雜湊值，人無法知道哪張該放哪題；列出「檔案在、但沒有任何題目使用」的圖片（排除表格 HTML 內嵌的），讓人看縮圖後指定題號。
 const orph=p=>{
@@ -3373,7 +3382,7 @@ const stMenu=(q,i)=>{
 };
 // 原因：詳解很長、算式又多，預設收起；展開時才畫內容並排版，平常不佔 KaTeX 的時間。展開狀態只記在記憶體（不存檔），render() 整頁重畫後仍維持。
 const EXPO=new Set();
-const LOCKED=new Set(['edit','em','srcjump','addq','addps','psrange','delps','mvimgp','addtxt','addxtxt','addopt','rmopt','resplit','rmimg','rmximg','rmpblk','pedit','addptxt','useorph','useorphx','useorphp','setkeyimg','rmkeyimg']);
+const LOCKED=new Set(['edit','em','emtool','srcjump','addq','addps','psrange','delps','mvimgp','addtxt','addxtxt','addopt','rmopt','resplit','rmimg','rmximg','rmpblk','pedit','addptxt','useorph','useorphx','useorphp','setkeyimg','rmkeyimg']);
 // 原因：原檔缺詳解編號時，內容是依換頁位置推測歸給這題的；提醒放在展開的詳解裡，不放進自動檢查（那邊的提醒沒辦法解除，會一直掛著）。
 const expBody=q=>(q.expInf?'<p class="wr">⚠ 原檔沒有這題詳解的編號，以下是依圖片或換頁位置推測歸給這題的內容，請核對。</p>':'')+
   (q.expGap?'<p class="wr">⚠ 原檔缺少第 '+q.expGap.join('、')+' 題詳解的編號，又找不到可切開的位置，那幾題的詳解可能被併在這一題裡，請核對。</p>':'')+(q.expLead?'<p class="wr">⚠ 最上方是依位置歸給這一題的「題組詳解」（文章翻譯／圖表），原檔沒有它的題號，請核對。</p>':'')+blks(q.exp);
@@ -3406,18 +3415,19 @@ function rev(p,q,i){
     ta('why',i,q.why,'我為什麼會選這個？')+ta('right',i,q.right,'正確的理由（題目哪裡該注意、選項為何對或錯）')+ta('fix',i,q.fix,'一句話：下次怎麼判斷')+
     (q.options.length?'<details'+(Object.values(q.optNotes||{}).some(Boolean)?' open':'')+'><summary>選項筆記（選填）</summary>'+q.options.map(o=>'<input data-f="o:'+o.k+'" data-i="'+i+'" value="'+esc(q.optNotes[o.k]||'')+'" placeholder="選項 '+o.k+' 為什麼對／錯">').join('')+'</details>':'');
   const notesContent=isMod?modFields:normalFields;
+  const em=emOn(p);
 
-  return'<article id="q'+q.no+'" class="'+(w?'ng':'')+'">'+(ps?'<details'+(S.pedit===p.id+':'+ps.id+':'+i?' open':'')+'><summary>題組文章</summary>'+blks(ps.blocks)+pEb(i)+(S.pedit===p.id+':'+ps.id+':'+i?passagePanel(p,ps,i):'')+'</details>':'')+ref(q)+blks(q.blocks,'<b>'+q.no+'.</b> ')+wr(p,q)+
+  return'<article id="q'+q.no+'" class="'+(w?'ng':'')+'">'+(ps?'<details'+(S.pedit===p.id+':'+ps.id+':'+i?' open':'')+'><summary>題組文章</summary>'+blks(ps.blocks)+(em?passagePanel(p,ps,i):pEb(i)+(S.pedit===p.id+':'+ps.id+':'+i?passagePanel(p,ps,i):''))+'</details>':'')+ref(q)+blks(q.blocks,'<b>'+q.no+'.</b> ')+wr(p,q)+
   q.options.map(o=>'<div class="opt '+(q.key.includes(o.k)?'k':q.mine.includes(o.k)?'m':'')+'"><b>'+o.k+'</b><span style="flex:1;min-width:0">'+escm(o.v)+'</span></div>').join('')+
   '<div class="mk vrow">'+stBadge(q,i)+
   '<span class="vs">我的 <b>'+esc(q.mine||'—')+'</b>・正解 <b>'+esc(q.key||'無')+'</b></span>'+
   '<div class="vr">'+(S.skip&&S.skip[k]?'<em class="nd" title="這題不會寫入卡片軟體">不匯出</em>':'')+
   '<label class="tgl" title="重點題：可在錯題本或檢討頁篩選出來"><input type="checkbox" data-f="star" data-i="'+i+'"'+(q.star?' checked':'')+'>⭐ 重點</label>'+
   '<label class="tgl" title="猜對的題目，仍會算進弱點與組卷"><input type="checkbox" data-f="guess" data-i="'+i+'"'+(q.guess?' checked':'')+'>猜的</label>'+
-  '<details class="more"><summary class="'+(S.edit===p.id+':'+i?'on':'')+'" aria-label="更多">⋯</summary><div class="more-menu">'+eb(i)+sb(p,q,i)+stMenu(q,i)+
+  '<details class="more"><summary class="'+(!em&&S.edit===p.id+':'+i?'on':'')+'" aria-label="更多">⋯</summary><div class="more-menu">'+(em?'':eb(i))+sb(p,q,i)+stMenu(q,i)+
   '<label class="ck"><input type="checkbox" data-f="skip" data-i="'+i+'"'+(S.skip&&S.skip[k]?' checked':'')+'>不匯出成卡片</label></div></details></div></div>'+expUI(p,q)+tagBox(q,i)+
   (showDirectly ? notesContent : '<details'+(hasAnyNotes?' open':'')+'><summary>＋加入學習／訂正筆記（選填）</summary>'+notesContent+'</details>')+
-  cardBlock(p,q)+(S.edit===p.id+':'+i?editPanel(p,q,i,1):'')+'</article>';
+  cardBlock(p,q)+(em||S.edit===p.id+':'+i?editPanel(p,q,i,1):'')+'</article>';
 }
 
 const qnavUI=p=>{
@@ -3443,23 +3453,31 @@ const nmUI=(p,rv)=>{
   }).join('');
 };
 const emOn=p=>!p.started&&S.em===p.id;
-const emBar=p=>{
-  const on=emOn(p);
-  return'<div class="mk"><button class="'+(on?'pri':'')+'" data-a="em">'+(on?'✓ 完成編輯':'✎ 編輯考卷')+'</button>'+
-    (on&&p.source!=='compose'?'新增第 <input class="num" type="number" min="1" value="'+(Math.max(0,...p.questions.map(q=>q.no))+1)+'"> 題 <button data-a="addq">＋新增題目</button>':'')+'</div>'+
-    (on&&p.source!=='compose'?'<div class="mk" style="margin-top:6px">新增題組：第 <input class="num" id="psf" type="number" min="1" placeholder="起"> ～ <input class="num" id="pst" type="number" min="1" placeholder="迄"> 題 <button data-a="addps">＋新增題組</button></div>':'');
+const emBar=p=>'<div class="mk"><button class="'+(emOn(p)?'pri':'')+'" data-a="em">'+(emOn(p)?'✓ 完成編輯':'✎ 編輯考卷')+'</button></div>';
+const emToolUI=p=>{
+  const keySet=new Set(p.keyImgs||[]),ign=new Set(p.ignImgs||[]);
+  const nOrph=orph(p).filter(id=>!keySet.has(id)&&!ign.has(id)).length;
+  const cnt=(p.issues||[]).length+nOrph,open=!!S.emTool,oHtml=orphUI(p);
+  const panel=!open?'':'<div class="emtool-panel">'+
+    '<div class="emtool-hd"><b>編輯工具</b><div class="mk"><button class="pri" data-a="em">✓ 完成編輯</button><button class="ghost" data-a="emtool" aria-label="收合">✕</button></div></div>'+
+    (p.source!=='compose'?'<div class="emtool-sec"><div class="mk">新增第 <input class="num" type="number" min="1" value="'+(Math.max(0,...p.questions.map(q=>q.no))+1)+'"> 題 <button data-a="addq">＋新增題目</button></div>'+
+      '<div class="mk" style="margin-top:6px">新增題組：第 <input class="num" id="psf" type="number" min="1" placeholder="起"> ～ <input class="num" id="pst" type="number" min="1" placeholder="迄"> 題 <button data-a="addps">＋新增題組</button></div></div>':'')+
+    '<div class="emtool-sec">'+iss(p)+'</div>'+
+    (oHtml?'<div class="emtool-sec">'+oHtml+'</div>':'')+
+  '</div>';
+  return'<div class="emtool">'+panel+'<button class="emtool-btn'+(open?' on':'')+'" data-a="emtool">🛠 編輯工具'+(cnt?' ('+cnt+')':'')+'</button></div>';
 };
 function vPaper(){
-  const p=P(),qs=p.questions,L=LET(p);
-  const h='<header><h2>'+nameHtml(p.name)+'</h2><button data-a="home">返回</button></header>'+stepper(p.stage)+(p.started?'':emBar(p)+(emOn(p)?iss(p)+orphUI(p):''));
+  const p=P(),qs=p.questions,L=LET(p),em=emOn(p);
+  const h='<header><h2>'+nameHtml(p.name)+'</h2><button data-a="home">返回</button></header>'+stepper(p.stage)+(p.started?'':emBar(p));
   if(p.stage===1)return h+'<p class="hint">正解已隱藏。按「開始作答」後會鎖定檢討、彙整與編輯，作答完按「交卷」解除並進入檢討。</p><div class="mk" style="margin:0 0 8px"><button class="pri" data-a="start"'+(p.started?' disabled':'')+'>開始作答</button><button class="pri" data-a="submit"'+(p.started?'':' disabled')+'>交卷</button>'+(p.started?'<small>作答中：檢討、彙整與編輯已鎖定</small>':'')+'</div>'+qs.map((q,i)=>{
     const ps=po(p,q),first=ps&&(!qs[i-1]||qs[i-1].pid!==q.pid);
-    return(first?'<article class="ps"><small>題組：第 '+ps.from+'–'+ps.to+' 題</small>'+blks(ps.blocks)+(emOn(p)?pEb(i)+(S.pedit===p.id+':'+ps.id+':'+i?passagePanel(p,ps,i):''):'')+'</article>':'')+
-    '<article id="q'+q.no+'">'+ref(q)+blks(q.blocks,'<b>'+q.no+'.</b> ')+(emOn(p)?wr(p,q):'')+
+    return(first?'<article class="ps"><small>題組：第 '+ps.from+'–'+ps.to+' 題</small>'+blks(ps.blocks)+(em?passagePanel(p,ps,i):'')+'</article>':'')+
+    '<article id="q'+q.no+'">'+ref(q)+blks(q.blocks,'<b>'+q.no+'.</b> ')+(em?wr(p,q):'')+
     (q.options.length?q.options.map(o=>'<button class="opt '+(q.mine.includes(o.k)?'sel':'')+'" data-a="pick" data-i="'+i+'" data-k="'+o.k+'"><b>'+o.k+'</b><span style="flex:1;min-width:0">'+escm(o.v)+'</span></button>').join(''):
     '<div class="mk">'+L.map(k=>'<button class="opt lt '+(q.mine.includes(k)?'sel':'')+'" data-a="pick" data-i="'+i+'" data-k="'+k+'"><b>'+k+'</b></button>').join('')+'</div>')+
-    (emOn(p)?eb(i)+sb(p,q,i)+(S.edit===p.id+':'+i?editPanel(p,q,i,0):''):'')+'</article>';
-  }).join('')+nmUI(p,0)+(p.started?'<button class="pri" data-a="submit">交卷</button>':'<button class="pri" data-a="st" data-n="2">對答案</button>')+qnavUI(p);
+    (em?sb(p,q,i)+editPanel(p,q,i,0):'')+'</article>';
+  }).join('')+nmUI(p,0)+(p.started?'<button class="pri" data-a="submit">交卷</button>':'<button class="pri" data-a="st" data-n="2">對答案</button>')+qnavUI(p)+(em?emToolUI(p):'');
   const c=s=>qs.filter(q=>q.st===s).length,fl=S.filt||'x',nx=c('x'),no=c('o'),nu=qs.filter(q=>!q.cons.length).length,ns=qs.filter(q=>q.star).length;
   const list=qs.map((q,i)=>[q,i]).filter(([q])=>fl==='all'||(fl==='x'?q.st==='x':fl==='o'?q.st==='o':fl==='star'?!!q.star:!q.cons.length));
   return h+keyImgUI(p)+dl('causes',CAUSES)+
@@ -3467,7 +3485,7 @@ function vPaper(){
   (qs.some(q=>!q.mine&&!q.st)?'<p class="wr">有 '+qs.filter(q=>!q.mine&&!q.st).length+' 題沒作答，不會計入統計；要算錯請手動改判為錯（在該題的 ⋯ 選單）。</p>':'')+
   '<p>對 '+no+'・錯 '+nx+'・未判 '+c('')+'</p><div class="mk">'+[['x','錯題 '+nx],['o','答對 '+no],['all','全部 '+qs.length],['u','未標概念 '+nu],['star','⭐ 重點 '+ns]].map(([v,t])=>'<button class="'+(fl===v?'on':'')+'" data-a="filt" data-v="'+v+'">'+t+'</button>').join('')+(qs.some(q=>S.cardMap[qidOf(p,q)])?'<button data-a="cardview">對照卡片軟體端</button>':'')+'</div>'+
   '<p class="hint">每一題都要標單元／概念（含答對的），彙整才算得出錯率。每題各自標記，不會連動到其他題。 <button class="ghost" data-a="cleartags">'+(S.delc==='t'+p.id?'再按一次確認清除（其他考卷的同一題也會一起清掉）':'清除本卷所有標籤（其他考卷的同一題也會一起清掉）')+'</button></p>'+
-  (list.length?list.map(([q,i])=>rev(p,q,i)).join(''):'<p class="empty">這個篩選下沒有題目。</p>')+nmUI(p,1)+'<button class="pri" data-a="st" data-n="3">前往彙整</button>'+qnavUI(p);
+  (list.length?list.map(([q,i])=>rev(p,q,i)).join(''):'<p class="empty">這個篩選下沒有題目。</p>')+nmUI(p,1)+'<button class="pri" data-a="st" data-n="3">前往彙整</button>'+qnavUI(p)+(em?emToolUI(p):'');
 }
 
 function vSum(){
@@ -3781,13 +3799,14 @@ document.addEventListener('click',async e=>{
   if(d.a==='unzoom'){t.remove();return}
   // 原因：作答中（已按開始作答、尚未交卷）不得進入檢討／彙整，也不得編輯；按鈕已隱藏或停用，這裡再擋一次，避免舊畫面或鍵盤操作繞過。
   if(p&&p.started&&(LOCKED.has(d.a)||(d.a==='st'&&+d.n!==1))){msg('作答中，交卷後才能使用',true);return}
+  if(d.a==='emtool'){S.emTool=!S.emTool;render();scrollTo(0,y);return}
   switch(d.a){
     case'imp':S.view='import';PENDING=null;break;
     case'bk':await backup();return;
     case'rsok':{try{await restore(RS);RS=null}catch(err){render();msg(err.message, true);return}break}
-    case'home':S.view='list';S.cur=null;break;
+    case'home':S.view='list';S.cur=null;S.emTool=false;break;
     case'sum':S.view='sum';break;
-    case'open':S.cur=d.id;S.view='paper';S.em=null;await loadAssets(P());if(P()&&P().stage===2)loadCardView(P(),true);break;
+    case'open':S.cur=d.id;S.view='paper';S.em=null;S.emTool=false;await loadAssets(P());if(P()&&P().stage===2)loadCardView(P(),true);break;
     case'del':if(S.delc===d.id){S.papers=S.papers.filter(x=>x.id!==d.id);S.delc=null;pruneCons();gcAssets()}else S.delc=d.id;break;
     case'redo':{const np=resit(S.papers.find(x=>x.id===d.id));S.papers.unshift(np);S.cur=np.id;S.view='paper';await loadAssets(np);break}
     case'bkdir':await pickBackupDir();return;
@@ -3836,7 +3855,7 @@ document.addEventListener('click',async e=>{
       S.subjs=S.subjs.filter(x=>x!==d.g);break}
     case'sort':S.sort=d.v;break;
     case'compose':{const np=compose(d.k);if(!np){msg('沒有符合的題目', true);return}S.papers.unshift(np);S.cur=np.id;S.view='paper';await loadAssets(np);break}
-    case'start':p.started=true;p.stage=1;S.edit=null;S.em=null;break;
+    case'start':p.started=true;p.stage=1;S.edit=null;S.em=null;S.emTool=false;break;
     case'submit':{p.started=false;if(!p.graded){grade(p);relapse(p,p.questions)}p.stage=2;loadCardView(p,true);break}
     case'ign':p.ignImgs=[...new Set([...(p.ignImgs||[]),d.id])];break;
     case'ignall':{const kp=new Set(p.keyImgs||[]);p.ignImgs=[...new Set([...(p.ignImgs||[]),...orph(p).filter(id=>!kp.has(id))])];break}
@@ -3860,7 +3879,7 @@ document.addEventListener('click',async e=>{
       (p.passages=p.passages||[]).push(ps);
       qs.forEach(x=>{x.pid=ps.id});
       const fi=p.questions.indexOf(qs[0]);
-      S.pedit=p.id+':'+ps.id+':'+fi;
+      S.pedit=p.id+':'+ps.id+':'+fi;S.emTool=false;
       if(p.stage===2)S.filt='all';
       validate(p);save();render();
       const qEl=$('#q'+qs[0].no),target=qEl&&qEl.previousElementSibling&&qEl.previousElementSibling.classList.contains('ps')?qEl.previousElementSibling:qEl;
@@ -3890,13 +3909,13 @@ document.addEventListener('click',async e=>{
       S.pedit=null;S.delc=null;validate(p);break;
     }
     case'edit':{const k=p.id+':'+d.i;S.edit=S.edit===k?null:k;break}
-    case'em':S.em=S.em===p.id?null:p.id;S.edit=null;S.pedit=null;break;
+    case'em':S.em=S.em===p.id?null:p.id;S.edit=null;S.pedit=null;S.emTool=false;break;
     case'srcjump':{
       const t=srcOf(p,q);
       if(!t){msg('找不到原卷（可能已被刪除）',true);return}
       const[x,y]=t;
       if(x.started){msg('原卷作答中，交卷後才能編輯',true);return}
-      S.cur=x.id;S.em=x.id;S.pedit=null;S.edit=x.id+':'+x.questions.indexOf(y);
+      S.cur=x.id;S.em=x.id;S.pedit=null;S.emTool=false;S.edit=x.id+':'+x.questions.indexOf(y);
       if(x.stage===2)S.filt='all';
       await loadAssets(x);if(x.stage===2)loadCardView(x,true);
       render();const el=$('#q'+y.no);if(el)el.scrollIntoView({block:'start'});return;
@@ -3938,7 +3957,7 @@ document.addEventListener('click',async e=>{
       if(sp){nq.exp=JSON.parse(JSON.stringify(sp.exp));if(sp.inf)nq.expInf=true;if(sp.gap)nq.expGap=sp.gap;if(sp.lead)nq.expLead=true}
       let at=p.questions.findIndex(x=>x.no>n);if(at<0)at=p.questions.length;
       p.questions.splice(at,0,nq);p.graded=false;validate(p);
-      S.edit=p.id+':'+at;if(p.stage===2)S.filt='all';
+      S.edit=p.id+':'+at;S.emTool=false;if(p.stage===2)S.filt='all';
       save();render();const el=$('#q'+n);if(el)el.scrollIntoView({block:'start'});return;
     }
     case'addtxt':[[p,q],...twins(p,q)].forEach(([x,y])=>{y.blocks.unshift({t:'text',v:''});validate(x)});break;
@@ -4005,7 +4024,7 @@ document.addEventListener('click',async e=>{
     }
   }
   save();render();
-  if(['pick','mark','auto','nmmark','edit','start','rmpblk','pedit','addptxt','psrange','delps','mvimgp','useorphp','ign','ignall','unign','addopt','rmopt','resplit','addtxt','addxtxt','rmcon','rmimg','useorph','useorphx','rmximg','sort','ren','rok','rcx','catpool','catclear','gtog','subjadd','sdel','del'].includes(d.a))scrollTo(0,y);else scrollTo(0,0);
+  if(['pick','mark','auto','nmmark','edit','em','start','rmpblk','pedit','addptxt','psrange','delps','mvimgp','useorphp','ign','ignall','unign','addopt','rmopt','resplit','addtxt','addxtxt','rmcon','rmimg','useorph','useorphx','rmximg','setkeyimg','rmkeyimg','sort','ren','rok','rcx','catpool','catclear','gtog','subjadd','sdel','del'].includes(d.a))scrollTo(0,y);else scrollTo(0,0);
 });
 
 document.addEventListener('change',async e=>{
@@ -4025,7 +4044,7 @@ document.addEventListener('change',async e=>{
     return;
   }
   if(t.dataset.supp!==undefined){
-    const p=P();
+    const p=P(),y=scrollY;
     // 原因：舊卷圖片 ID 沒有前綴、組卷沿用原卷前綴，一律用 p.id 當前綴永遠對不上；改依區塊裡實際的 ID 比對檔名，對不上就報錯而不是靜默。
     for(const f of t.files){
       const hit=new Set();
@@ -4037,7 +4056,7 @@ document.addEventListener('change',async e=>{
         MEM[id]=f;if(!p.have.includes(id))p.have.push(id);
       }
     }
-    validate(p);await loadAssets(p);save();render();return;
+    validate(p);await loadAssets(p);save();render();scrollTo(0,y);return;
   }
   // 原因：補入的圖先寫進 IndexedDB 並確認成功才接到題目，失敗就報錯、不留空殼；檔名只留副檔名，避免空白與中文讓卡片匯出的 exam-asset: 連結斷掉。
   if(t.dataset.addimg!==undefined){

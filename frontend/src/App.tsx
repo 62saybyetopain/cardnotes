@@ -13,7 +13,15 @@
 // @depends-on ./components/Board.tsx (BoardHandle.addLiterature 回傳 true＝文獻已在白板上、false＝沒放上；onLiteratureCreated 依此決定要不要開中央編輯，改回 void 會讓失敗時也開編輯器)
 // @depends-on ./components/LiteratureLibrary.tsx (LiteratureLibrary：只在 viewMode === "literature" 掛載；focusId 由卡片側經 LiteratureField 的 requestOpenLiterature 觸發，顯示後由 onFocusConsumed 清除；onEditInCenter 以 lit:<id> 呼叫 openCardInCenter，要求 CardEditorPane 能以 lit: 前綴載入文獻；literatureTick 由 onLiteratureChanged 遞增，不可改用 bump，否則 CardEditorPane 會在每次存檔後重載)
 // @depends-on ./components/LiteratureField.tsx (subscribeOpenLiterature：App 必須訂閱，否則卡片側「開啟文獻」會丟錯)
+// @depends-on ./lib/mediaSource.ts (subscribeMediaPrefetch：顯示 iPad／網頁端背景補圖進度與錯誤提示)
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  cancelBackgroundMediaPrefetch,
+  dismissMediaPrefetchStatus,
+  getMediaPrefetchState,
+  subscribeMediaPrefetch,
+  type MediaPrefetchState,
+} from "./lib/mediaSource";
 import { api } from "./api";
 import { Board, type BoardHandle } from "./components/Board";
 import { ConceptGraph } from "./components/ConceptGraph";
@@ -106,7 +114,10 @@ export default function App() {
   const [version, setVersion] = useState(0);
   const [centerSaveTick, setCenterSaveTick] = useState(0);
   const [booted, setBooted] = useState(false);
+  const [mediaPrefetch, setMediaPrefetch] = useState<MediaPrefetchState>(() => getMediaPrefetchState());
   const bump = useCallback(() => setVersion((v) => v + 1), []);
+
+  useEffect(() => subscribeMediaPrefetch(setMediaPrefetch), []);
 
   useEffect(() => {
     try {
@@ -1011,6 +1022,55 @@ export default function App() {
           />
         )}
       </div>
+      {(mediaPrefetch.active || mediaPrefetch.failed > 0 || mediaPrefetch.missing > 0) && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: "fixed",
+            right: 16,
+            bottom: 16,
+            zIndex: 9000,
+            background: "var(--panel, #1e293b)",
+            border: "1px solid var(--line, #475569)",
+            borderRadius: 8,
+            padding: "8px 12px",
+            fontSize: 12,
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            boxShadow: "0 6px 20px rgba(0, 0, 0, 0.35)",
+            maxWidth: 420,
+          }}
+        >
+          <span>
+            {mediaPrefetch.active
+              ? `☁️ 背景補圖中：${mediaPrefetch.done} / ${mediaPrefetch.total}`
+              : `⚠️ 背景補圖結束（完成 ${mediaPrefetch.done}/${mediaPrefetch.total}` +
+                (mediaPrefetch.missing > 0 ? `、雲端缺檔 ${mediaPrefetch.missing}` : "") +
+                (mediaPrefetch.failed > 0 ? `、失敗 ${mediaPrefetch.failed}` : "") +
+                "）" +
+                (mediaPrefetch.lastError ? `：${mediaPrefetch.lastError.slice(0, 80)}` : "")}
+          </span>
+          {mediaPrefetch.active ? (
+            <button
+              type="button"
+              onClick={cancelBackgroundMediaPrefetch}
+              style={{ fontSize: 11, padding: "2px 6px", flexShrink: 0 }}
+            >
+              取消
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={dismissMediaPrefetchStatus}
+              style={{ fontSize: 11, padding: "2px 6px", flexShrink: 0 }}
+            >
+              關閉
+            </button>
+          )}
+        </div>
+      )}
     </CardOpenProvider>
   );
 }

@@ -10,7 +10,7 @@
 // @depends-on ../styles.css (.react-flow__node-boardGroup.drop-target：拖曳卡片時「放開後會歸入」的亮框樣式，class 由 setDropTargets 掛在節點上)
 // @depends-on ../App.tsx (toolsSlot：右上工具列的 .tools-slide 容器，null 時不渲染「定位／自動對齊」)
 // @depends-on ../styles.css (.tools-slide button / .on：這兩顆按鈕的外觀由容器樣式決定，此處不寫 inline style)
-// @depends-on ./Editor.tsx (CodeReplaceModal, parseAiPatchPairs, findUniqueRange, alignIndent, extractCodeBlocks, applyCodePatches, stripOuterFence, BoardReplaceFileItem：白板純代碼比對多檔案定位直接開啟取代視窗並批次寫入卡片與綁定檔案，不開編輯器)
+// @depends-on ./Editor.tsx (CodeReplaceModal, parseAiPatchPairs, locatePatchPair, formatLocateError, alignIndent, extractCodeBlocks, applyCodePatches, stripOuterFence, unwrapCodeFence, scanPairsPollutions, formatPollutionFinding, repairCodePollutions, BoardReplaceFileItem：白板純代碼比對多檔案定位直接開啟取代視窗並批次寫入卡片與綁定檔案，不開編輯器)
 // @depends-on ../App.tsx (selectedCardId 有兩條寫入路徑：onNodeClick→onOpenCard，與 onSelectionChange→onSelectCard；Board 以 nodes 的 selected 為準去重；onOpenCard 支援 options.smartPasteText)
 // @depends-on ../api.ts (addLiteratureToBoard / patchBoardLiterature / removeLiteratureFromBoard) 與 backend boards.py::BOARD_LITERATURE_SELECT、db.py::BOARD_LITERATURE_DDL、types.ts::BoardLiterature：白板文獻節點是「參照」，只存 literature_id＋座標＋大小；節點 id 一律是 "lit:<literature_id>"，所有以 "group:"／"note:" 排除非卡片節點的判斷都要一併排除 "lit:"
 // @depends-on ./RightPanel.tsx (NoteEditorPane 儲存後經 App.onNoteChanged 呼叫 BoardHandle.updateNote；便利貼節點 data 的 text／color 必須與它寫入資料庫的值一致)
@@ -90,9 +90,14 @@ import {
   applyCodePatches,
   CodeReplaceModal,
   extractCodeBlocks,
-  findUniqueRange,
+  formatLocateError,
+  formatPollutionFinding,
+  locatePatchPair,
   parseAiPatchPairs,
+  repairCodePollutions,
+  scanPairsPollutions,
   stripOuterFence,
+  unwrapCodeFence,
   type BoardReplaceFileItem,
 } from "./Editor";
 import { FloatingEdge } from "./FloatingEdge";
@@ -836,6 +841,19 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       pairs = [{ findText: cleanRaw, replaceText: "" }];
     }
 
+    const pollutions = scanPairsPollutions(pairs);
+    if (pollutions.length > 0) {
+      report(
+        new Error(
+          `偵測到 ${pollutions.length} 處 AI 複製污染，已拒絕定位（請先於彈窗點擊一鍵還原或手動補回缺漏型別）：\n${pollutions
+            .map(formatPollutionFinding)
+            .join("\n")}`,
+        ),
+        "拒絕定位",
+      );
+      return;
+    }
+
     const candidates = allCards.flatMap((card) =>
       extractCodeBlocks(card.data.body || "").map((b) => ({
         card,
@@ -855,15 +873,15 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         card: CardFlowNode;
         blockIndex: number;
         blockLabel: string;
-        pairs: { findText: string; replaceText: string }[];
+        pairs: typeof pairs;
       }
     >();
     const batchErrors: string[] = [];
 
     for (let i = 0; i < pairs.length; i++) {
       const p = pairs[i];
-      const cleanFind = stripOuterFence(p.findText);
-      const cleanReplace = stripOuterFence(p.replaceText);
+      const cleanFind = unwrapCodeFence(p.findText);
+      const cleanReplace = unwrapCodeFence(p.replaceText);
       const firstLinePreview = cleanFind.split("\n")[0]?.trim().slice(0, 60) || "（空白）";
       if (!cleanFind.trim()) {
         batchErrors.push(`• 第 ${i + 1} 組定位代碼為空白`);
@@ -872,17 +890,22 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
 
       const okHits: typeof candidates = [];
       const ambiguousHits: typeof candidates = [];
+      const nearDiagnostics: string[] = [];
       for (const cand of candidates) {
-        const loc = findUniqueRange(cand.workingCode, cleanFind);
+        const loc = locatePatchPair(cand.workingCode, p);
         if (loc.status === "ok") okHits.push(cand);
         else if (loc.status === "ambiguous") ambiguousHits.push(cand);
+        else if (loc.status === "not_found" && loc.diagnostic && !loc.diagnostic.startsWith("原檔中找不到定位首行")) {
+          nearDiagnostics.push(`「${cand.card.data.title || "（無標題）"}」：${formatLocateError(loc)}`);
+        }
       }
 
       if (ambiguousHits.length > 0) {
         const names = ambiguousHits.map((h) => `「${h.card.data.title || "（無標題）"}」`).join("、");
         batchErrors.push(`• 第 ${i + 1} 組定位代碼在卡片 ${names} 內出現多處重複匹配，無法唯一鎖定，請補充前後 1～2 行上下文`);
       } else if (okHits.length === 0) {
-        batchErrors.push(`• 第 ${i + 1} 組定位代碼在目前白板找不到任何匹配的卡片（首行：${firstLinePreview}）`);
+        const hint = nearDiagnostics.length > 0 ? `\n  ↳ ${nearDiagnostics.slice(0, 2).join("\n  ↳ ")}` : "";
+        batchErrors.push(`• 第 ${i + 1} 組定位代碼在目前白板找不到任何匹配的卡片（首行：${firstLinePreview}）${hint}`);
       } else if (okHits.length > 1) {
         const names = okHits
           .map((h) => `「${h.card.data.title || "（無標題）"}」${h.blockLabel ? `（${h.blockLabel}）` : ""}`)
@@ -890,7 +913,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         batchErrors.push(`• 第 ${i + 1} 組定位代碼同時符合多張卡片／代碼塊（${names}），無法唯一判定，請補充前後 1～2 行上下文`);
       } else {
         const hit = okHits[0];
-        const loc = findUniqueRange(hit.workingCode, cleanFind);
+        const loc = locatePatchPair(hit.workingCode, p);
         if (loc.status === "ok") {
           const matchedSource = hit.workingCode.slice(loc.start, loc.end);
           hit.workingCode =
@@ -4032,10 +4055,31 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           props.toolsSlot,
         )}
 
-      {locateAvailable && showLocateModal && (
-        <div className="modal" role="dialog" aria-label="貼上 AI 回覆並定位檔案">
-          <div className="modal-card" style={{ maxWidth: 520 }}>
-            <h4 style={{ display: "flex", alignItems: "center", gap: 6 }}>
+      {locateAvailable && showLocateModal && (() => {
+        const trimmedLocate = locateText.trim();
+        const previewPairs = trimmedLocate
+          ? (() => {
+              const parsed = parseAiPatchPairs(trimmedLocate);
+              if (parsed.length > 0) return parsed;
+              const clean = stripOuterFence(trimmedLocate);
+              return clean.trim() ? [{ findText: clean, replaceText: "" }] : [];
+            })()
+          : [];
+        const locatePollutions = scanPairsPollutions(previewPairs);
+        const canRepairLocate = locatePollutions.some((p) => p.recoverable);
+        return (
+        <div
+          className="modal"
+          role="dialog"
+          aria-label="貼上 AI 回覆並定位檔案"
+        >
+          <div
+            className="modal-card"
+            style={{ maxWidth: 560 }}
+          >
+            <h4
+              style={{ display: "flex", alignItems: "center", gap: 6 }}
+            >
               <CrosshairIcon size={16} />
               貼上 AI 回覆並自動定位檔案
             </h4>
@@ -4058,7 +4102,46 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
                 resize: "vertical",
               }}
             />
-            <div className="modal-actions" style={{ marginTop: 12, justifyContent: "flex-end", gap: 8 }}>
+            {locatePollutions.length > 0 && (
+              <div
+                className="banner danger"
+                role="alert"
+                style={{ marginTop: 8, alignItems: "flex-start", gap: 8 }}
+              >
+                <AlertTriangleStrokeIcon size={15} />
+                <div style={{ flex: 1 }}>
+                  <div
+                    style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}
+                  >
+                    <strong>偵測到 {locatePollutions.length} 處 AI 複製污染：</strong>
+                    {canRepairLocate && (
+                      <button
+                        type="button"
+                        style={{ fontSize: 11, padding: "2px 8px" }}
+                        onClick={() => {
+                          const r = repairCodePollutions(locateText);
+                          setLocateText(r.text);
+                          info(`已還原 ${r.fixedCount} 處已知 AI 污染，請檢視內容後再執行定位`);
+                        }}
+                      >
+                        🔧 一鍵還原已知 AI 污染
+                      </button>
+                    )}
+                  </div>
+                  <div
+                    style={{ marginTop: 4, fontSize: 11, fontFamily: "monospace", lineHeight: 1.45, maxHeight: 90, overflowY: "auto" }}
+                  >
+                    {locatePollutions.map((p, idx) => (
+                      <div key={idx}>{formatPollutionFinding(p)}</div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+            <div
+              className="modal-actions"
+              style={{ marginTop: 12, justifyContent: "flex-end", gap: 8 }}
+            >
               <button
                 type="button"
                 disabled={locatingBusy}
@@ -4073,14 +4156,15 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
                 type="button"
                 className="primary"
                 onClick={() => void handleLocateCard()}
-                disabled={locatingBusy || !locateText.trim()}
+                disabled={locatingBusy || !locateText.trim() || locatePollutions.length > 0}
               >
                 {locatingBusy ? "比對代碼與連動中…" : "比對定位並開啟取代"}
               </button>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {locateAvailable &&
         boardReplaceFiles &&

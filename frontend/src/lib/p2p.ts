@@ -14,10 +14,48 @@ export type SyncPackageWithMedia = SyncPackage & {
   media?: SyncMediaEntry[];
 };
 
-const STORAGE_KEY = "cardboard_gdrive_credential";
-const PC_BACKUP_FILENAME = "cardboard-pc-backup.json";
+export type CloudAuthMode = "key" | "oauth";
 
-const IPAD_SYNC_FILENAME = "cardboard-ipad-sync.json";
+export interface GoogleAuthState {
+  signedIn: boolean;
+  expiresAt: number;
+}
+
+export interface DriveBackupFile {
+  id: string;
+  name: string;
+  modifiedTime: string;
+  size: number;
+}
+
+interface GisTokenResponse {
+  access_token?: string;
+  expires_in?: number;
+  error?: string;
+}
+
+interface GisOAuth2Client {
+  requestAccessToken(overrideConfig?: { prompt?: string }): void;
+}
+
+interface GisOAuth2Api {
+  initTokenClient(config: {
+    client_id: string;
+    scope: string;
+    prompt?: string;
+    callback: (res: GisTokenResponse) => void;
+    error_callback?: (err: { type?: string }) => void;
+  }): GisOAuth2Client;
+  revoke?(token: string, done?: () => void): void;
+}
+
+const STORAGE_KEY = "cardboard_gdrive_credential";
+const OAUTH_CLIENT_ID_STORAGE_KEY = "cardboard_gdrive_oauth_client_id";
+const GOOGLE_DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+const BACKUP_FILE_PREFIX = "cardboard-";
+export const PC_BACKUP_FILENAME = "cardboard-pc-backup.json";
+
+export const IPAD_SYNC_FILENAME = "cardboard-ipad-sync.json";
 // 原因：連續上傳的覆蓋警告原本無法分辨「雲端舊檔已被電腦端合併」與「尚未合併」，合併後每一輪都誤報，使用者會習慣性按確定而讓保護失效。
 // 做法：電腦端合併成功後另寫此標記檔，記下被合併那一包的 exported_at；不改寫 iPad 同步檔本身，避免回寫時蓋掉 iPad 剛上傳的新包。
 // @depends-on SyncModal.tsx::applyChanges（PC 全部勾選合併成功後呼叫 markIpadPackageMerged）/ sendP2PPackage（以 exported_at 字串相等判斷，不比大小：iPad 時鐘被調回去時比大小會把新包誤判為已合併）
@@ -33,9 +71,142 @@ const MEDIA_FILE_PREFIX = "cardboard-media-";
 let cachedAccessToken: string | null = null;
 let cachedTokenExpiry = 0;
 let cachedCredentialRaw = "";
+let oauthAccessToken: string | null = null;
+let oauthTokenExpiry = 0;
+let activeAuthMode: CloudAuthMode | null = null;
 
 function getEnvRecord(): Record<string, string | undefined> {
   return (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+}
+
+function getGisOAuth2(): GisOAuth2Api | null {
+  if (typeof window === "undefined") return null;
+  const g = (window as unknown as { google?: { accounts?: { oauth2?: GisOAuth2Api } } }).google;
+  return g?.accounts?.oauth2 ?? null;
+}
+
+function invalidateAccessToken(token: string): void {
+  if (oauthAccessToken === token) {
+    oauthAccessToken = null;
+    oauthTokenExpiry = 0;
+  }
+  if (cachedAccessToken === token) {
+    cachedAccessToken = null;
+    cachedTokenExpiry = 0;
+  }
+}
+
+async function driveFetch(accessToken: string, url: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set("Authorization", `Bearer ${accessToken}`);
+  const res = await fetch(url, { ...init, headers });
+  if (res.status === 401) {
+    invalidateAccessToken(accessToken);
+    throw new Error("Google Drive 授權已過期或無效 (401)，請重新登入帳號或檢查金鑰後再試");
+  }
+  return res;
+}
+
+export function getCloudAuthMode(): CloudAuthMode {
+  if (activeAuthMode !== null) return activeAuthMode;
+  activeAuthMode = getSavedCloudCredential() ? "key" : "oauth";
+  return activeAuthMode;
+}
+
+export function setCloudAuthMode(mode: CloudAuthMode): void {
+  activeAuthMode = mode;
+}
+
+export function getGoogleAuthState(): GoogleAuthState {
+  if (oauthAccessToken && Date.now() < oauthTokenExpiry) {
+    return { signedIn: true, expiresAt: oauthTokenExpiry };
+  }
+  oauthAccessToken = null;
+  oauthTokenExpiry = 0;
+  return { signedIn: false, expiresAt: 0 };
+}
+
+export function getSavedOAuthClientId(): string {
+  try {
+    const saved = localStorage.getItem(OAUTH_CLIENT_ID_STORAGE_KEY)?.trim();
+    if (saved) return saved;
+  } catch {
+    // 忽略無痕模式或 localStorage 存取限制
+  }
+
+  const env = getEnvRecord();
+  const fromEnv = env.VITE_GDRIVE_OAUTH_CLIENT_ID?.trim() || env.VITE_GDRIVE_CLIENT_ID?.trim();
+  if (fromEnv) return fromEnv;
+
+  const parts = getSavedCloudCredential()
+    .split("|")
+    .map((s) => s.trim());
+  if (parts.length === 3 && parts[0]) return parts[0];
+  return "";
+}
+
+export function saveOAuthClientId(clientId: string): void {
+  const trimmed = clientId.trim();
+  try {
+    if (!trimmed) {
+      localStorage.removeItem(OAUTH_CLIENT_ID_STORAGE_KEY);
+    } else {
+      localStorage.setItem(OAUTH_CLIENT_ID_STORAGE_KEY, trimmed);
+    }
+  } catch {
+    // 忽略 localStorage 寫入限制
+  }
+}
+
+export function signInGoogleAccount(clientIdInput?: string): Promise<GoogleAuthState> {
+  return new Promise((resolve, reject) => {
+    const clientId = (clientIdInput?.trim() || getSavedOAuthClientId()).trim();
+    if (!clientId) {
+      reject(new Error("尚未設定 Google OAuth Client ID，請先在設定欄填入或於 .env 設定 VITE_GDRIVE_OAUTH_CLIENT_ID"));
+      return;
+    }
+    const oauth2 = getGisOAuth2();
+    if (!oauth2) {
+      reject(new Error("Google 登入服務尚未載入完成，請確認網路連線後重試"));
+      return;
+    }
+    if (clientIdInput?.trim()) saveOAuthClientId(clientIdInput);
+    const client = oauth2.initTokenClient({
+      client_id: clientId,
+      scope: GOOGLE_DRIVE_FILE_SCOPE,
+      prompt: "select_account",
+      error_callback: (err) => {
+        reject(new Error(err.type === "popup_closed" ? "已取消 Google 帳號授權" : `Google 授權錯誤：${err.type ?? "unknown"}`));
+      },
+      callback: (res) => {
+        if (res.error || !res.access_token) {
+          reject(new Error(`Google 授權失敗：${res.error ?? "未回傳 access_token"}`));
+          return;
+        }
+        oauthAccessToken = res.access_token;
+        oauthTokenExpiry = Date.now() + Math.max((res.expires_in ?? 3600) - 300, 60) * 1000;
+        activeAuthMode = "oauth";
+        resolve(getGoogleAuthState());
+      },
+    });
+    client.requestAccessToken();
+  });
+}
+
+export function signOutGoogleAccount(): void {
+  const token = oauthAccessToken;
+  oauthAccessToken = null;
+  oauthTokenExpiry = 0;
+  if (token) {
+    try {
+      getGisOAuth2()?.revoke?.(token);
+    } catch {
+      // 忽略撤銷失敗
+    }
+  }
+  if (getSavedCloudCredential()) {
+    activeAuthMode = "key";
+  }
 }
 
 /**
@@ -82,14 +253,21 @@ export function saveCloudCredential(credential: string): void {
  * 2. 直接傳入 OAuth2 Access Token（例如 "ya29.a0..."）
  */
 async function resolveAccessToken(credentialInput?: string): Promise<string> {
+  if (getCloudAuthMode() === "oauth") {
+    if (oauthAccessToken && Date.now() < oauthTokenExpiry) {
+      return oauthAccessToken;
+    }
+    oauthAccessToken = null;
+    oauthTokenExpiry = 0;
+    throw new Error("Google 帳號尚未登入或授權已過期，請先點擊「使用 Google 帳號登入」");
+  }
+
   const raw = (credentialInput?.trim() || getSavedCloudCredential()).trim();
   if (!raw) {
     throw new Error(
-      "尚未設定 Google Drive 雲端金鑰。請在輸入框貼上金鑰（格式：CLIENT_ID|CLIENT_SECRET|REFRESH_TOKEN），或於 .env 設定",
+      "尚未設定 Google Drive 雲端金鑰。請在輸入框貼上金鑰（格式：CLIENT_ID|CLIENT_SECRET|REFRESH_TOKEN），或切換為 Google 帳號登入",
     );
   }
-
-  saveCloudCredential(raw);
 
   if (cachedAccessToken && cachedCredentialRaw === raw && Date.now() < cachedTokenExpiry) {
     return cachedAccessToken;
@@ -97,6 +275,7 @@ async function resolveAccessToken(credentialInput?: string): Promise<string> {
 
   const parts = raw.split("|").map((s) => s.trim());
   if (parts.length === 3 && parts[0] && parts[1] && parts[2]) {
+    saveCloudCredential(raw);
     const [clientId, clientSecret, refreshToken] = parts;
     const body = new URLSearchParams({
       client_id: clientId,
@@ -131,14 +310,37 @@ async function resolveAccessToken(credentialInput?: string): Promise<string> {
   return raw;
 }
 
+export async function runWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let nextIdx = 0;
+  let firstError: unknown = null;
+  const workerCount = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (firstError === null) {
+        const idx = nextIdx++;
+        if (idx >= items.length) return;
+        try {
+          await worker(items[idx], idx);
+        } catch (err) {
+          if (firstError === null) firstError = err;
+          return;
+        }
+      }
+    }),
+  );
+  if (firstError !== null) throw firstError;
+}
+
 async function findDriveFileId(accessToken: string, fileName: string): Promise<string | null> {
   const q = encodeURIComponent(`name = '${fileName}' and trashed = false`);
   const url = `https://www.googleapis.com/drive/v3/files?q=${q}&spaces=drive&fields=files(id,name,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=1`;
 
-  const res = await fetch(url, {
-    method: "GET",
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  const res = await driveFetch(accessToken, url, { method: "GET" });
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
@@ -157,12 +359,9 @@ async function uploadJsonToDrive(
   let fileId = await findDriveFileId(accessToken, fileName);
 
   if (!fileId) {
-    const createRes = await fetch("https://www.googleapis.com/drive/v3/files", {
+    const createRes = await driveFetch(accessToken, "https://www.googleapis.com/drive/v3/files", {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json; charset=UTF-8",
-      },
+      headers: { "Content-Type": "application/json; charset=UTF-8" },
       body: JSON.stringify({
         name: fileName,
         mimeType: "application/json",
@@ -181,14 +380,12 @@ async function uploadJsonToDrive(
     fileId = created.id;
   }
 
-  const updateRes = await fetch(
+  const updateRes = await driveFetch(
+    accessToken,
     `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media`,
     {
       method: "PATCH",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json; charset=UTF-8",
-      },
+      headers: { "Content-Type": "application/json; charset=UTF-8" },
       body: JSON.stringify(pkg),
     },
   );
@@ -199,30 +396,74 @@ async function uploadJsonToDrive(
   }
 }
 
-async function downloadJsonFromDrive(accessToken: string, fileName: string): Promise<SyncPackage> {
-  const fileId = await findDriveFileId(accessToken, fileName);
-  if (!fileId) {
-    throw new Error(`Google Drive 上找不到「${fileName}」，請先在來源裝置點擊上傳備份`);
-  }
-
-  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
-    method: "GET",
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+async function downloadJsonById(
+  accessToken: string,
+  fileId: string,
+  displayName: string,
+): Promise<SyncPackageWithMedia> {
+  const res = await driveFetch(
+    accessToken,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+    { method: "GET" },
+  );
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
-    throw new Error(`從 Google Drive 下載「${fileName}」失敗 (${res.status})：${errText}`);
+    throw new Error(`從 Google Drive 下載「${displayName}」失敗 (${res.status})：${errText}`);
   }
 
-  const pkg = (await res.json()) as SyncPackage;
+  const pkg = (await res.json()) as SyncPackageWithMedia;
   if (!pkg || !Array.isArray(pkg.cards)) {
-    throw new Error(`雲端檔案「${fileName}」格式無效或內容尚未完整上傳，請重新上傳後再試`);
+    throw new Error(`雲端檔案「${displayName}」格式無效或內容尚未完整上傳，請重新上傳後再試`);
   }
   return pkg;
 }
 
-interface DriveMediaFile {
+async function downloadJsonFromDrive(accessToken: string, fileName: string): Promise<SyncPackageWithMedia> {
+  const fileId = await findDriveFileId(accessToken, fileName);
+  if (!fileId) {
+    throw new Error(`Google Drive 上找不到「${fileName}」，請先在來源裝置點擊上傳備份`);
+  }
+  return downloadJsonById(accessToken, fileId, fileName);
+}
+
+export async function listDriveBackupFiles(credentialInput?: string): Promise<DriveBackupFile[]> {
+  const token = await resolveAccessToken(credentialInput);
+  const q = encodeURIComponent(`name contains '${BACKUP_FILE_PREFIX}' and mimeType = 'application/json' and trashed = false`);
+  const url = `https://www.googleapis.com/drive/v3/files?q=${q}&spaces=drive&fields=files(id,name,modifiedTime,size)&orderBy=modifiedTime%20desc&pageSize=100`;
+  const res = await driveFetch(token, url, { method: "GET" });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`查詢 Google Drive 備份清單失敗 (${res.status})：${errText}`);
+  }
+  const data = (await res.json()) as {
+    files?: Array<{ id: string; name: string; modifiedTime?: string; size?: string }>;
+  };
+  return (data.files ?? [])
+    .filter(
+      (f) =>
+        f.name.startsWith(BACKUP_FILE_PREFIX) &&
+        f.name.endsWith(".json") &&
+        f.name !== IPAD_MERGED_MARKER_FILENAME,
+    )
+    .map((f) => ({
+      id: f.id,
+      name: f.name,
+      modifiedTime: f.modifiedTime ?? "",
+      size: Number(f.size ?? 0),
+    }));
+}
+
+export async function downloadDriveBackupById(
+  fileId: string,
+  fileName: string,
+  credentialInput?: string,
+): Promise<SyncPackageWithMedia> {
+  const token = await resolveAccessToken(credentialInput);
+  return downloadJsonById(token, fileId, fileName);
+}
+
+export interface DriveMediaFile {
   fileId: string;
   size: number;
   mime: string;
@@ -233,7 +474,7 @@ interface DriveMediaFile {
 async function findDriveMedia(accessToken: string, id: string): Promise<DriveMediaFile | null> {
   const q = encodeURIComponent(`name = '${MEDIA_FILE_PREFIX}${id}' and trashed = false`);
   const url = `https://www.googleapis.com/drive/v3/files?q=${q}&spaces=drive&fields=files(id,size,mimeType,parents)&orderBy=modifiedTime%20desc&pageSize=1`;
-  const res = await fetch(url, { method: "GET", headers: { Authorization: `Bearer ${accessToken}` } });
+  const res = await driveFetch(accessToken, url, { method: "GET" });
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
     throw new Error(`查詢 Google Drive 圖片失敗 (${res.status})：${errText}`);
@@ -245,15 +486,56 @@ async function findDriveMedia(accessToken: string, id: string): Promise<DriveMed
   return f ? { fileId: f.id, size: Number(f.size ?? 0), mime: f.mimeType ?? "", parents: f.parents ?? [] } : null;
 }
 
+async function listDriveMediaMap(accessToken: string, signal?: AbortSignal): Promise<Map<string, DriveMediaFile>> {
+  const map = new Map<string, DriveMediaFile>();
+  const q = encodeURIComponent(`name contains '${MEDIA_FILE_PREFIX}' and trashed = false`);
+  let pageToken = "";
+  do {
+    const pagePart = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "";
+    const url = `https://www.googleapis.com/drive/v3/files?q=${q}&spaces=drive&fields=nextPageToken,files(id,name,size,mimeType,parents)&orderBy=modifiedTime%20desc&pageSize=1000${pagePart}`;
+    const res = await driveFetch(accessToken, url, { method: "GET", signal });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(`批次查詢 Google Drive 圖片清單失敗 (${res.status})：${errText}`);
+    }
+    const data = (await res.json()) as {
+      nextPageToken?: string;
+      files?: Array<{ id: string; name?: string; size?: string; mimeType?: string; parents?: string[] }>;
+    };
+    for (const f of data.files ?? []) {
+      if (!f.name || !f.name.startsWith(MEDIA_FILE_PREFIX)) continue;
+      const mediaId = f.name.slice(MEDIA_FILE_PREFIX.length).toLowerCase();
+      if (!mediaId || map.has(mediaId)) continue;
+      map.set(mediaId, {
+        fileId: f.id,
+        size: Number(f.size ?? 0),
+        mime: f.mimeType ?? "",
+        parents: f.parents ?? [],
+      });
+    }
+    pageToken = data.nextPageToken ?? "";
+  } while (pageToken);
+  return map;
+}
+
+export async function listDriveMediaIndex(
+  credentialInput?: string,
+  signal?: AbortSignal,
+): Promise<Map<string, DriveMediaFile>> {
+  const token = await resolveAccessToken(credentialInput);
+  return listDriveMediaMap(token, signal);
+}
+
 const MEDIA_FOLDER_NAME = "cardboard-media";
 const DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder";
 
 // 圖片集中放在這個資料夾；找不到就建立。同名資料夾有多個時固定取最早建立的，避免每次落到不同資料夾
 async function ensureMediaFolder(accessToken: string): Promise<string> {
   const q = encodeURIComponent(`name = '${MEDIA_FOLDER_NAME}' and mimeType = '${DRIVE_FOLDER_MIME}' and trashed = false`);
-  const res = await fetch(
+  const res = await driveFetch(
+    accessToken,
     `https://www.googleapis.com/drive/v3/files?q=${q}&spaces=drive&fields=files(id)&orderBy=createdTime&pageSize=1`,
-    { method: "GET", headers: { Authorization: `Bearer ${accessToken}` } },
+    { method: "GET" },
   );
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
@@ -262,9 +544,9 @@ async function ensureMediaFolder(accessToken: string): Promise<string> {
   const data = (await res.json()) as { files?: Array<{ id: string }> };
   if (data.files?.[0]) return data.files[0].id;
 
-  const createRes = await fetch("https://www.googleapis.com/drive/v3/files", {
+  const createRes = await driveFetch(accessToken, "https://www.googleapis.com/drive/v3/files", {
     method: "POST",
-    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json; charset=UTF-8" },
+    headers: { "Content-Type": "application/json; charset=UTF-8" },
     body: JSON.stringify({ name: MEDIA_FOLDER_NAME, mimeType: DRIVE_FOLDER_MIME }),
   });
   if (!createRes.ok) {
@@ -280,11 +562,12 @@ async function ensureMediaFolder(accessToken: string): Promise<string> {
 async function moveIntoFolder(accessToken: string, file: DriveMediaFile, folderId: string): Promise<void> {
   if (file.parents.includes(folderId)) return;
   const remove = file.parents.length > 0 ? `&removeParents=${encodeURIComponent(file.parents.join(","))}` : "";
-  const res = await fetch(
+  const res = await driveFetch(
+    accessToken,
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.fileId)}?addParents=${encodeURIComponent(folderId)}${remove}`,
     {
       method: "PATCH",
-      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json; charset=UTF-8" },
+      headers: { "Content-Type": "application/json; charset=UTF-8" },
       body: "{}",
     },
   );
@@ -303,9 +586,9 @@ async function putDriveMedia(
 ): Promise<void> {
   let fileId = existingFileId;
   if (!fileId) {
-    const createRes = await fetch("https://www.googleapis.com/drive/v3/files", {
+    const createRes = await driveFetch(accessToken, "https://www.googleapis.com/drive/v3/files", {
       method: "POST",
-      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json; charset=UTF-8" },
+      headers: { "Content-Type": "application/json; charset=UTF-8" },
       body: JSON.stringify({ name: MEDIA_FILE_PREFIX + id, mimeType: blob.type, parents: [folderId] }),
     });
     if (!createRes.ok) {
@@ -316,11 +599,12 @@ async function putDriveMedia(
     if (!created.id) throw new Error("Google Drive 建立圖片檔後未回傳檔案 ID");
     fileId = created.id;
   }
-  const res = await fetch(
+  const res = await driveFetch(
+    accessToken,
     `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media`,
     {
       method: "PATCH",
-      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": blob.type },
+      headers: { "Content-Type": blob.type },
       body: blob,
     },
   );
@@ -354,6 +638,51 @@ export interface MediaBackupReport {
   missing: string[];
 }
 
+async function syncMediaBatchToDrive(
+  token: string,
+  ids: string[],
+  loadBlob: (id: string) => Promise<Blob | null>,
+  sourceLabel: string,
+  onProgress?: (done: number, total: number) => void,
+): Promise<{ media: SyncMediaEntry[]; missing: string[]; uploaded: number }> {
+  const media: SyncMediaEntry[] = [];
+  const missing: string[] = [];
+  let uploaded = 0;
+  let done = 0;
+  if (ids.length === 0) return { media, missing, uploaded };
+
+  const [folderId, mediaMap] = await Promise.all([ensureMediaFolder(token), listDriveMediaMap(token)]);
+  onProgress?.(0, ids.length);
+
+  await runWithConcurrency(ids, 4, async (id) => {
+    const found = mediaMap.get(id.toLowerCase()) ?? null;
+    if (found) await moveIntoFolder(token, found, folderId);
+    if (found && found.size > 0) {
+      media.push({ id, kind: kindOfMime(found.mime), mime: found.mime, byte_size: found.size });
+      done += 1;
+      onProgress?.(done, ids.length);
+      return;
+    }
+    const blob = await loadBlob(id);
+    if (!blob) {
+      missing.push(id);
+      done += 1;
+      onProgress?.(done, ids.length);
+      return;
+    }
+    if (!/^(image|video)\//.test(blob.type)) {
+      throw new Error(`${sourceLabel}圖片 ${id} 沒有有效的媒體類型（${blob.type || "空白"}），未上傳`);
+    }
+    await putDriveMedia(token, id, blob, found ? found.fileId : null, folderId);
+    media.push({ id, kind: kindOfMime(blob.type), mime: blob.type, byte_size: blob.size });
+    uploaded += 1;
+    done += 1;
+    onProgress?.(done, ids.length);
+  });
+
+  return { media, missing, uploaded };
+}
+
 /**
  * 電腦端：一鍵將電腦完整資料庫備份上傳至 Google Drive (cardboard-pc-backup.json)。
  * 卡片內文與白板圖片引用的圖檔各存成一個雲端檔，已存在且有內容的不重傳；
@@ -363,6 +692,7 @@ export async function uploadPcBackupToCloud(
   pkg: SyncPackage,
   credentialInput: string | undefined,
   loadBlob: (id: string) => Promise<Blob | null>,
+  onProgress?: (done: number, total: number) => void,
 ): Promise<MediaBackupReport> {
   const token = await resolveAccessToken(credentialInput);
   const existingPcFileId = await findDriveFileId(token, PC_BACKUP_FILENAME);
@@ -398,7 +728,7 @@ export async function uploadPcBackupToCloud(
             `・卡片：雲端 ${cloudCards} 張 → 本機 ${localCards} 張\n` +
             `・日誌：雲端 ${cloudStreams} 則 → 本機 ${localStreams} 則\n` +
             `・心智圖節點：雲端 ${cloudMindNodes} 個 → 本機 ${localMindNodes} 個\n\n` +
-            "若你是剛換電腦或剛重灌，請改按「從雲端完整覆蓋還原」而非上傳。\n確定要用目前本機資料覆蓋雲端備份嗎？",
+            "若你是剛換電腦或剛重灌，請改從雲端還原備份，而非上傳。\n確定要用目前本機資料覆蓋雲端備份嗎？",
         );
         if (!ok) {
           throw new Error("已取消上傳，雲端既有完整備份已保留");
@@ -407,31 +737,26 @@ export async function uploadPcBackupToCloud(
     }
   }
   const ids = collectMediaIds(pkg);
-  const folderId = await ensureMediaFolder(token);
-  const media: SyncMediaEntry[] = [];
-  const missing: string[] = [];
-  let uploaded = 0;
-  for (const id of ids) {
-    const found = await findDriveMedia(token, id);
-    if (found) await moveIntoFolder(token, found, folderId);
-    if (found && found.size > 0) {
-      media.push({ id, kind: kindOfMime(found.mime), mime: found.mime, byte_size: found.size });
-      continue;
-    }
-    const blob = await loadBlob(id);
-    if (!blob) {
-      missing.push(id);
-      continue;
-    }
-    if (!/^(image|video)\//.test(blob.type)) {
-      throw new Error(`電腦端圖片 ${id} 沒有有效的媒體類型（${blob.type || "空白"}），未上傳`);
-    }
-    await putDriveMedia(token, id, blob, found ? found.fileId : null, folderId);
-    media.push({ id, kind: kindOfMime(blob.type), mime: blob.type, byte_size: blob.size });
-    uploaded += 1;
-  }
+  const { media, missing, uploaded } = await syncMediaBatchToDrive(token, ids, loadBlob, "電腦端", onProgress);
   // 封包最後才上傳：任何一步失敗時，雲端仍是上一版完整備份
   await uploadJsonToDrive(token, PC_BACKUP_FILENAME, { ...pkg, media });
+  return { total: ids.length, uploaded, missing };
+}
+
+export async function uploadBackupSnapshotToCloud(
+  pkg: SyncPackage,
+  fileName: string,
+  credentialInput: string | undefined,
+  loadBlob: (id: string) => Promise<Blob | null>,
+  onProgress?: (done: number, total: number) => void,
+): Promise<MediaBackupReport> {
+  if (!fileName.startsWith(BACKUP_FILE_PREFIX) || !fileName.endsWith(".json") || fileName === IPAD_MERGED_MARKER_FILENAME) {
+    throw new Error(`快照檔名格式不合法：${fileName}`);
+  }
+  const token = await resolveAccessToken(credentialInput);
+  const ids = collectMediaIds(pkg);
+  const { media, missing, uploaded } = await syncMediaBatchToDrive(token, ids, loadBlob, "本機", onProgress);
+  await uploadJsonToDrive(token, fileName, media.length > 0 ? { ...pkg, media } : pkg);
   return { total: ids.length, uploaded, missing };
 }
 
@@ -441,14 +766,19 @@ export async function uploadPcBackupToCloud(
  * 其他失敗（沒金鑰、離線、HTTP 錯誤、內容被截斷）一律丟錯，呼叫端不可把它當成「圖片遺失」。
  * @depends-on schema.sql::media（同一個 id 的檔案內容不可變；呼叫端的快取與孤兒清理都以此為前提）
  */
-export async function downloadMediaFromCloud(id: string): Promise<Blob | null> {
+export async function downloadMediaFromCloud(
+  id: string,
+  prefetchedFile?: DriveMediaFile | null,
+  signal?: AbortSignal,
+): Promise<Blob | null> {
   const token = await resolveAccessToken();
-  const found = await findDriveMedia(token, id);
+  const found = prefetchedFile !== undefined ? prefetchedFile : await findDriveMedia(token, id);
   if (!found || found.size <= 0) return null;
-  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(found.fileId)}?alt=media`, {
-    method: "GET",
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  const res = await driveFetch(
+    token,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(found.fileId)}?alt=media`,
+    { method: "GET", signal },
+  );
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
     throw new Error(`從 Google Drive 下載圖片失敗 (${res.status})：${errText}`);
@@ -467,7 +797,7 @@ export async function downloadMediaFromCloud(id: string): Promise<Blob | null> {
 /**
  * 電腦端：從 Google Drive 拉取電腦端完整備份 (cardboard-pc-backup.json) 供本機完整覆蓋還原
  */
-export async function pullPcBackupFromCloud(credentialInput?: string): Promise<SyncPackage> {
+export async function pullPcBackupFromCloud(credentialInput?: string): Promise<SyncPackageWithMedia> {
   const token = await resolveAccessToken(credentialInput);
   return await downloadJsonFromDrive(token, PC_BACKUP_FILENAME);
 }
@@ -475,7 +805,7 @@ export async function pullPcBackupFromCloud(credentialInput?: string): Promise<S
 /**
  * 電腦端：從 Google Drive 拉取 iPad 上傳的變更封包 (cardboard-ipad-sync.json)
  */
-export async function pullIpadPackageFromCloud(credentialInput?: string): Promise<SyncPackage> {
+export async function pullIpadPackageFromCloud(credentialInput?: string): Promise<SyncPackageWithMedia> {
   const token = await resolveAccessToken(credentialInput);
   return await downloadJsonFromDrive(token, IPAD_SYNC_FILENAME);
 }
@@ -484,10 +814,11 @@ export async function pullIpadPackageFromCloud(credentialInput?: string): Promis
 async function readIpadMergedMarker(accessToken: string): Promise<IpadMergedMarker | null> {
   const fileId = await findDriveFileId(accessToken, IPAD_MERGED_MARKER_FILENAME);
   if (!fileId) return null;
-  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
-    method: "GET",
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  const res = await driveFetch(
+    accessToken,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+    { method: "GET" },
+  );
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
     throw new Error(`讀取雲端合併標記失敗 (${res.status})：${errText}`);
@@ -516,7 +847,7 @@ export async function markIpadPackageMerged(credentialInput: string | undefined,
  * iPad 端：將 iPad 變更封包上傳至 Google Drive (cardboard-ipad-sync.json) 供電腦端拉取合併
  */
 export function sendP2PPackage(
-  credentialInput: string,
+  credentialInput: string | undefined,
   pkg: SyncPackage,
   onSuccess: (mediaReport?: { uploaded: number; missing: string[] }) => void,
   onError: (err: unknown) => void,
@@ -587,32 +918,16 @@ export function sendP2PPackage(
       }
 
       // 若提供本機媒體讀取器，掃描待同步卡片引用的媒體並上傳至 Drive cardboard-media 資料夾
-      const media: SyncMediaEntry[] = [];
-      const missing: string[] = [];
+      let media: SyncMediaEntry[] = [];
+      let missing: string[] = [];
       let uploaded = 0;
       if (loadLocalBlob) {
         const ids = collectMediaIds(pkg);
         if (ids.length > 0) {
-          const folderId = await ensureMediaFolder(token);
-          for (const id of ids) {
-            const found = await findDriveMedia(token, id);
-            if (found) await moveIntoFolder(token, found, folderId);
-            if (found && found.size > 0) {
-              media.push({ id, kind: kindOfMime(found.mime), mime: found.mime, byte_size: found.size });
-              continue;
-            }
-            const blob = await loadLocalBlob(id);
-            if (!blob) {
-              missing.push(id);
-              continue;
-            }
-            if (!/^(image|video)\//.test(blob.type)) {
-              throw new Error(`iPad 媒體 ${id} 沒有有效的媒體類型（${blob.type || "空白"}），未上傳`);
-            }
-            await putDriveMedia(token, id, blob, found ? found.fileId : null, folderId);
-            media.push({ id, kind: kindOfMime(blob.type), mime: blob.type, byte_size: blob.size });
-            uploaded += 1;
-          }
+          const batch = await syncMediaBatchToDrive(token, ids, loadLocalBlob, "iPad");
+          media = batch.media;
+          missing = batch.missing;
+          uploaded = batch.uploaded;
         }
       }
 
@@ -628,7 +943,7 @@ export function sendP2PPackage(
  * iPad 端：從 Google Drive 下載電腦端最新完整資料庫 (cardboard-pc-backup.json) 覆蓋 iPad
  */
 export function pullP2PPackageFromPc(
-  credentialInput: string,
+  credentialInput: string | undefined,
   onSuccess: (pcPkg: SyncPackage) => void,
   onError: (err: unknown) => void,
 ): void {

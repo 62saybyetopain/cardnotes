@@ -1,22 +1,41 @@
 // @depends-on ../api.ts (api)
 // @depends-on ../lib/media.ts (mediaUrl)
-// @depends-on ../lib/p2p.ts (getSavedCloudCredential, pullIpadPackageFromCloud, pullP2PPackageFromPc, saveCloudCredential, sendP2PPackage, uploadPcBackupToCloud)
+// @depends-on ../lib/p2p.ts (CloudAuthMode, DriveBackupFile, IPAD_SYNC_FILENAME, collectMediaIds, downloadDriveBackupById, downloadMediaFromCloud, getCloudAuthMode, getGoogleAuthState, getSavedCloudCredential, getSavedOAuthClientId, listDriveBackupFiles, listDriveMediaIndex, markIpadPackageMerged, pullIpadPackageFromCloud, pullP2PPackageFromPc, pullPcBackupFromCloud, runWithConcurrency, saveCloudCredential, saveOAuthClientId, sendP2PPackage, setCloudAuthMode, signInGoogleAccount, signOutGoogleAccount, uploadBackupSnapshotToCloud, uploadPcBackupToCloud)
+// @depends-on ../lib/mediaSource.ts (cancelBackgroundMediaPrefetch, startBackgroundMediaPrefetch)
 // @depends-on ../lib/storage/index.ts (getPreferredDriverType, storage)
 // @depends-on ../lib/storage/index.ts (getPreferredDriverType, storage)
 // @depends-on ../types.ts (CARD_TYPE_LABELS, CardDetail, CardType, SyncPackage, SyncDiffReport, SyncCardDiff)
+// @depends-on ../styles.css (.sync-fold, .sync-fold-inner, .sync-danger)
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api";
 import { mediaUrl } from "../lib/media";
+import { cancelBackgroundMediaPrefetch, startBackgroundMediaPrefetch } from "../lib/mediaSource";
 import {
+  IPAD_SYNC_FILENAME,
   collectMediaIds,
+  downloadDriveBackupById,
   downloadMediaFromCloud,
+  getCloudAuthMode,
+  getGoogleAuthState,
   getSavedCloudCredential,
+  getSavedOAuthClientId,
+  listDriveBackupFiles,
+  listDriveMediaIndex,
   markIpadPackageMerged,
   pullIpadPackageFromCloud,
   pullP2PPackageFromPc,
+  pullPcBackupFromCloud,
+  runWithConcurrency,
   saveCloudCredential,
+  saveOAuthClientId,
   sendP2PPackage,
+  setCloudAuthMode,
+  signInGoogleAccount,
+  signOutGoogleAccount,
+  uploadBackupSnapshotToCloud,
   uploadPcBackupToCloud,
+  type CloudAuthMode,
+  type DriveBackupFile,
 } from "../lib/p2p";
 import { getPreferredDriverType, storage } from "../lib/storage";
 import {
@@ -371,17 +390,26 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
       if (!proceedModified) return false;
     }
   }
+  cancelBackgroundMediaPrefetch();
   await storage.importPackageOverwrite(pkg);
   return true;
 }
 
-// @depends-on lib/p2p.ts::collectMediaIds / downloadMediaFromCloud（Drive 檔名＝前綴＋圖片編號，等同圖片清單）
+function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+// @depends-on lib/p2p.ts::collectMediaIds / downloadMediaFromCloud / listDriveMediaIndex（Drive 檔名＝前綴＋圖片編號，等同圖片清單）
 // @depends-on backend media.py::upload_media（以 sha256 去重，回傳的編號可能與原編號不同）/ GET /media/{id}/info（NOT_FOUND 須為 HTTP 404）
 // @depends-on 封包內三處圖片引用：cards[].body、literature.items[].body、board_images[].media_id；新增引用位置時必須同步改這裡
 // 原因：換電腦或重灌後只剩 .json 時，備份引用的圖檔在本機媒體庫不存在，直接覆蓋還原會讓所有圖片 404。
 // 做法：還原前逐一確認本機有無，缺的從 Drive 下載再上傳（本機會配發新編號），並同步改寫封包內三處引用；同機還原時全部都在，不會發出任何雲端請求。
 export async function restoreMissingMedia(
   pkg: SyncPackage,
+  onProgress?: (done: number, total: number) => void,
 ): Promise<{ pkg: SyncPackage; missing: string[]; restored: number }> {
   const absent: string[] = [];
   for (const id of collectMediaIds(pkg)) {
@@ -395,17 +423,23 @@ export async function restoreMissingMedia(
   }
   if (absent.length === 0) return { pkg, missing: [], restored: 0 };
 
+  const mediaMap = await listDriveMediaIndex();
   const remap = new Map<string, string>();
   const missing: string[] = [];
-  for (const id of absent) {
-    const blob = await downloadMediaFromCloud(id); // null＝雲端確實沒有；其餘失敗（沒金鑰、離線、內容被截斷）一律丟錯
+  let done = 0;
+  onProgress?.(0, absent.length);
+  await runWithConcurrency(absent, 4, async (id) => {
+    const file = mediaMap.get(id.toLowerCase()) ?? null;
+    const blob = await downloadMediaFromCloud(id, file); // null＝雲端確實沒有；其餘失敗（沒金鑰、離線、內容被截斷）一律丟錯
     if (!blob) {
       missing.push(id);
-      continue;
+    } else {
+      const uploaded = await api.uploadMedia(new File([blob], id, { type: blob.type }));
+      if (uploaded.id.toLowerCase() !== id.toLowerCase()) remap.set(id.toLowerCase(), uploaded.id);
     }
-    const uploaded = await api.uploadMedia(new File([blob], id, { type: blob.type }));
-    if (uploaded.id.toLowerCase() !== id.toLowerCase()) remap.set(id.toLowerCase(), uploaded.id);
-  }
+    done += 1;
+    onProgress?.(done, absent.length);
+  });
   const restored = absent.length - missing.length;
   if (remap.size === 0) return { pkg, missing, restored };
 
@@ -435,9 +469,93 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
   // 共用金鑰與雲端忙碌狀態
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudCredential, setCloudCredential] = useState(() => getSavedCloudCredential());
-  const [showKeyInput, setShowKeyInput] = useState(() => !getSavedCloudCredential());
+  const [connOpen, setConnOpen] = useState(() =>
+    getCloudAuthMode() === "key" ? !getSavedCloudCredential() : !getGoogleAuthState().signedIn,
+  );
+  const [authMode, setAuthMode] = useState<CloudAuthMode>(() => getCloudAuthMode());
+  const [googleAuth, setGoogleAuth] = useState(() => getGoogleAuthState());
+  const [oauthClientId, setOauthClientId] = useState(() => getSavedOAuthClientId());
+  const [showOAuthClientInput, setShowOAuthClientInput] = useState(() => !getSavedOAuthClientId());
+  const [driveFiles, setDriveFiles] = useState<DriveBackupFile[] | null>(null);
+  const [driveListLoading, setDriveListLoading] = useState(false);
+  const [mediaProgress, setMediaProgress] = useState<{ done: number; total: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const overwriteInputRef = useRef<HTMLInputElement>(null);
+
+  const switchAuthMode = (nextMode: CloudAuthMode) => {
+    setCloudAuthMode(nextMode);
+    setAuthMode(nextMode);
+    setGoogleAuth(getGoogleAuthState());
+    setDriveFiles(null);
+  };
+
+  const activeCloudCredential = (): string | undefined =>
+    authMode === "oauth" ? undefined : cloudCredential.trim();
+
+  const cloudConfigured = authMode === "oauth" ? googleAuth.signedIn : cloudCredential.trim() !== "";
+
+  const ensureCloudReady = (actionLabel: string): boolean => {
+    setCloudAuthMode(authMode);
+    if (authMode === "oauth") {
+      const state = getGoogleAuthState();
+      setGoogleAuth(state);
+      if (!state.signedIn) {
+        setConnOpen(true);
+        report(new Error("請先點擊「使用 Google 帳號登入」完成授權"), actionLabel);
+        return false;
+      }
+      return true;
+    }
+    const cred = cloudCredential.trim();
+    if (!cred) {
+      setConnOpen(true);
+      report(new Error("請先填入 Google Drive 雲端金鑰"), actionLabel);
+      return false;
+    }
+    saveCloudCredential(cred);
+    return true;
+  };
+
+  const refreshDriveFiles = async () => {
+    if (!ensureCloudReady("載入 Drive 備份清單")) return;
+    setDriveListLoading(true);
+    try {
+      const files = await listDriveBackupFiles(activeCloudCredential());
+      setDriveFiles(files);
+    } catch (err) {
+      setGoogleAuth(getGoogleAuthState());
+      report(err, "載入 Google Drive 備份清單失敗");
+    } finally {
+      setDriveListLoading(false);
+    }
+  };
+
+  const handleGoogleSignIn = () => {
+    setCloudAuthMode("oauth");
+    setAuthMode("oauth");
+    setCloudBusy(true);
+    signInGoogleAccount(oauthClientId)
+      .then((state) => {
+        setGoogleAuth(state);
+        setShowOAuthClientInput(false);
+        info("已登入 Google 帳號，正在載入 Drive 備份清單…");
+        setCloudBusy(false);
+        void refreshDriveFiles();
+      })
+      .catch((err) => {
+        setGoogleAuth(getGoogleAuthState());
+        setCloudBusy(false);
+        report(err, "Google 帳號登入失敗");
+      });
+  };
+
+  const handleGoogleSignOut = () => {
+    signOutGoogleAccount();
+    setGoogleAuth(getGoogleAuthState());
+    setAuthMode(getCloudAuthMode());
+    setDriveFiles(null);
+    info("已登出 Google 帳號");
+  };
 
   // 定時自動備份設定
   const [autoBackupCfg, setAutoBackupCfg] = useState<AutoBackupConfig>(loadAutoBackupConfig);
@@ -493,14 +611,9 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
     }
   };
 
-  const handlePcOverwriteImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setApplying(true);
+  const executePcOverwriteRestore = async (parsed: SyncPackage, errorPrefix: string) => {
     try {
       // 先解析並驗證備份檔來源與時間，在清空電腦端資料庫「之前」讓使用者確認，避免誤用 iPad 備份檔覆蓋導致電腦端專屬資料永久遺失。
-      const text = await file.text();
-      const parsed = JSON.parse(text) as SyncPackage;
       if (!parsed || !Array.isArray(parsed.cards)) {
         throw new Error("無效的備份檔案格式（缺少 cards 陣列）");
       }
@@ -527,7 +640,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
       // 圖片補回發生在清空資料庫之前，中途失敗只會多出無人引用的媒體，資料庫不受影響。
       let toRestore = parsed;
       try {
-        const r = await restoreMissingMedia(parsed);
+        const r = await restoreMissingMedia(parsed, (done, total) => setMediaProgress({ done, total }));
         toRestore = r.pkg;
         if (r.restored > 0) {
           info(`☁️ 已從 Drive 補回 ${r.restored} 張圖片；還原後請重新「上傳雲端備份」，雲端圖片清單才會更新為新編號。`);
@@ -539,10 +652,13 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
           return;
         }
       } catch (mediaErr) {
+        setGoogleAuth(getGoogleAuthState());
         const reason = mediaErr instanceof Error ? mediaErr.message : String(mediaErr);
         if (!window.confirm(`⚠️ 無法確認或補回備份引用的圖片（${reason}）。\n仍要繼續覆蓋還原嗎？（缺少的圖片將顯示為遺失）`)) {
           return;
         }
+      } finally {
+        setMediaProgress(null);
       }
       const res = await api.syncOverwrite(toRestore);
       // 原因：後端已在覆蓋前自動留整庫快照；把路徑顯示出來，還原結果不如預期時使用者才知道有救援點。
@@ -556,7 +672,6 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
       // 原因:後端覆蓋還原會一併修剪靈感筆記，前端沒回報就等於把資料遺失報成成功；比照其他欄位補上提示。
       if (res.notes_pruned) lost.push(`${res.notes_pruned} 張靈感筆記`);
       if (res.patterns_pruned) lost.push(`${res.patterns_pruned} 個關係句型`);
-      if (res.card_relations_pruned) lost.push(`${res.card_relations_pruned} 筆卡片關係句`);
 
       // 對齊後端 cards.py::sync_overwrite 實際回傳的 images_pruned 與 image_links_pruned 整數欄位，避免讀取 number 的 .images 屬性永遠得到 undefined 而靜默吞掉遺失警告。
       if (res.images_pruned) lost.push(`${res.images_pruned} 張白板圖片`);
@@ -570,6 +685,19 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
       }
       onApplied();
       onClose();
+    } catch (err) {
+      report(err, errorPrefix);
+    }
+  };
+
+  const handlePcOverwriteImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setApplying(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as SyncPackage;
+      await executePcOverwriteRestore(parsed, "本機完整覆蓋還原失敗");
     } catch (err) {
       report(err, "本機完整覆蓋還原失敗");
     } finally {
@@ -771,44 +899,75 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
     };
   }, [customCutoffLocal, ipadBaseline, ipadFullPkg, onlyChangedAfterBaseline]);
 
+  const loadLocalBlobForCurrentDevice = async (id: string): Promise<Blob | null> => {
+    if (isIpad) {
+      const drv = storage as unknown as { getMediaBlob?: (mid: string) => Promise<Blob | null> };
+      return typeof drv.getMediaBlob === "function" ? await drv.getMediaBlob(id) : null;
+    }
+    const res = await fetch(mediaUrl(id));
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`讀取電腦端圖片 ${id} 失敗 (${res.status})`);
+    return await res.blob();
+  };
+
+  const applyIpadCloudPackage = async (pcPkg: SyncPackage, label: string) => {
+    if (!(await overwriteIpadLocal(pcPkg))) {
+      info("已取消同步，iPad 資料沒有任何變動。");
+      return;
+    }
+    const newBase = await saveIpadBaseline(pcPkg);
+    setIpadBaseline(newBase);
+    setCustomCutoffLocal(toDatetimeLocalValue(newBase.imported_at));
+    await loadIpadCurrentPackage();
+    const mediaIds = collectMediaIds(pcPkg);
+    if (mediaIds.length > 0) {
+      startBackgroundMediaPrefetch(mediaIds);
+    }
+    const mediaNote = mediaIds.length > 0 ? `；${mediaIds.length} 張引用圖片將於背景自動下載` : "";
+    info(`☁️ 已從 Drive 同步${label}（${describeBackup(pcPkg)}${mediaNote}）。`);
+    onApplied();
+    onClose();
+  };
+
+  const handleIpadPullFileFromDrive = async (file: DriveBackupFile) => {
+    if (!ensureCloudReady("從 Drive 清單同步")) return;
+    if (!window.confirm(`確定要下載「${file.name}」並覆蓋此裝置的本機資料嗎？`)) {
+      return;
+    }
+    setCloudBusy(true);
+    try {
+      const pcPkg = await downloadDriveBackupById(file.id, file.name, activeCloudCredential());
+      await applyIpadCloudPackage(pcPkg, `「${file.name}」`);
+    } catch (err) {
+      setGoogleAuth(getGoogleAuthState());
+      report(err, `從 Drive 下載「${file.name}」失敗`);
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
   // ============================================================
   // iPad 專用操作：1. 從 Drive（或檔案）拉取電腦備份同步  2. 匯出／上傳 iPad 變更
   // ============================================================
   const handleIpadPullFromDrive = () => {
-    const cred = cloudCredential.trim();
-    if (!cred) {
-      setShowKeyInput(true);
-      report(new Error("請先填入 Google Drive 雲端金鑰"), "雲端同步");
-      return;
-    }
+    if (!ensureCloudReady("雲端同步")) return;
     if (!window.confirm("確定要從 Google Drive 拉取電腦版備份進行同步嗎？\n這將會覆蓋此 iPad 上的本機資料，並記錄本次同步時間戳。")) {
       return;
     }
-    saveCloudCredential(cred);
     setCloudBusy(true);
     pullP2PPackageFromPc(
-      cred,
+      activeCloudCredential(),
       async (pcPkg) => {
         try {
-          if (!(await overwriteIpadLocal(pcPkg))) {
-            setCloudBusy(false);
-            info("已取消同步，iPad 資料沒有任何變動。");
-            return;
-          }
-          const newBase = await saveIpadBaseline(pcPkg);
-          setIpadBaseline(newBase);
-          setCustomCutoffLocal(toDatetimeLocalValue(newBase.imported_at));
-          await loadIpadCurrentPackage();
-          setCloudBusy(false);
-          info(`☁️ 已從 Drive 同步電腦版備份（${describeBackup(pcPkg)}）。若與電腦端不符，請先在電腦版重新「上傳雲端備份」。`);
-          onApplied();
-          onClose();
+          await applyIpadCloudPackage(pcPkg, "電腦版備份");
         } catch (e) {
-          setCloudBusy(false);
           report(e, "寫入 iPad 本機資料庫失敗");
+        } finally {
+          setCloudBusy(false);
         }
       },
       (err) => {
+        setGoogleAuth(getGoogleAuthState());
         setCloudBusy(false);
         report(err, "從 Google Drive 拉取電腦備份失敗");
       },
@@ -849,14 +1008,8 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
   };
 
   const handleIpadUploadToDrive = () => {
-    const cred = cloudCredential.trim();
-    if (!cred) {
-      setShowKeyInput(true);
-      report(new Error("請先填入 Google Drive 雲端金鑰"), "上傳 iPad 資料");
-      return;
-    }
+    if (!ensureCloudReady("上傳 iPad 資料")) return;
     if (!ipadFilteredExport.pkg) return;
-    saveCloudCredential(cred);
     setCloudBusy(true);
     // 修正 TypeScript 聯集型別語法為 Blob | null，確保建置編譯通過
     const loadLocalBlob = async (id: string): Promise<Blob | null> => {
@@ -864,7 +1017,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
       return typeof drv.getMediaBlob === "function" ? await drv.getMediaBlob(id) : null;
     };
     sendP2PPackage(
-      cred,
+      activeCloudCredential(),
       ipadFilteredExport.pkg,
       (mediaRep) => {
         setCloudBusy(false);
@@ -885,6 +1038,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
         onClose();
       },
       (err) => {
+        setGoogleAuth(getGoogleAuthState());
         setCloudBusy(false);
         report(err, "上傳 iPad 資料至 Google Drive 失敗");
       },
@@ -920,16 +1074,9 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
   // 電腦版專用操作：1. 匯出 JSON 備份  2. 上傳雲端備份  3. 拉取 iPad 資料
   // ============================================================
   const handleUploadPcBackupToCloud = async () => {
-    const cred = cloudCredential.trim();
-    if (!cred) {
-      setShowKeyInput(true);
-      report(new Error("請先填入 Google Drive 雲端金鑰"), "雲端備份");
-      return;
-    }
+    if (!ensureCloudReady("雲端備份")) return;
     setCloudBusy(true);
     try {
-      saveCloudCredential(cred);
-
       const pcData = await api.syncExport();
       const loadBlob = async (id: string): Promise<Blob | null> => {
         const res = await fetch(mediaUrl(id));
@@ -937,7 +1084,9 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
         if (!res.ok) throw new Error(`讀取電腦端圖片 ${id} 失敗 (${res.status})`);
         return await res.blob();
       };
-      const rep = await uploadPcBackupToCloud(pcData, cred, loadBlob);
+      const rep = await uploadPcBackupToCloud(pcData, activeCloudCredential(), loadBlob, (done, total) =>
+        setMediaProgress({ done, total }),
+      );
       const imgNote = rep.total > 0 ? `、${rep.total} 張圖片（本次新上傳 ${rep.uploaded} 張）` : "";
       info(`☁️ 已成功將電腦端完整備份（${pcData.cards.length} 張卡片${imgNote}）上傳至 Google Drive！iPad 現在可隨時拉取同步。`);
       if (rep.missing.length > 0) {
@@ -951,46 +1100,58 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
           "圖片備份不完整",
         );
       }
+      if (driveFiles !== null) {
+        void refreshDriveFiles();
+      }
     } catch (err) {
+      setGoogleAuth(getGoogleAuthState());
       report(err, "上傳電腦備份至 Google Drive 失敗");
     } finally {
+      setMediaProgress(null);
       setCloudBusy(false);
     }
   };
 
-  const handlePullIpadFromCloud = async () => {
-    const cred = cloudCredential.trim();
-    if (!cred) {
-      setShowKeyInput(true);
-      report(new Error("請先填入 Google Drive 雲端金鑰"), "雲端同步");
-      return;
-    }
+  const handlePullIpadFromCloud = async (target?: DriveBackupFile) => {
+    if (!ensureCloudReady("雲端同步")) return;
     setCloudBusy(true);
     setComparing(true);
     setDiff(null);
     try {
-      saveCloudCredential(cred);
-      const receivedPkg = await pullIpadPackageFromCloud(cred);
+      const receivedPkg = target
+        ? await downloadDriveBackupById(target.id, target.name, activeCloudCredential())
+        : await pullIpadPackageFromCloud(activeCloudCredential());
 
       // 若 iPad 封包附帶媒體清單，從 Drive 下載圖檔寫入 PC 媒體庫（SHA256 自動去重）並將卡片內文舊 ID 映射為 PC 端正式 ID
       let downloadedMediaCount = 0;
       // 原因：雲端確實沒有的圖原本直接 continue，卡片會帶著破圖進電腦端且沒有任何提示；改為收集並在比對完成後明確報錯。
       const missingCloudMedia: string[] = [];
       if (Array.isArray(receivedPkg.media) && receivedPkg.media.length > 0) {
+        const mediaMap = await listDriveMediaIndex(activeCloudCredential());
         const idRemap = new Map<string, string>();
-        for (const m of receivedPkg.media) {
-          const blob = await downloadMediaFromCloud(m.id);
-          if (!blob) {
-            missingCloudMedia.push(m.id);
-            continue;
-          }
-          const ext = m.mime.split("/")[1]?.replace("jpeg", "jpg") || "bin";
-          const file = new File([blob], `${m.id}.${ext}`, { type: m.mime || blob.type });
-          const uploaded = await api.uploadMedia(file);
-          if (uploaded.id !== m.id) {
-            idRemap.set(m.id.toLowerCase(), uploaded.id);
-          }
-          downloadedMediaCount += 1;
+        const total = receivedPkg.media.length;
+        let done = 0;
+        setMediaProgress({ done, total });
+        try {
+          await runWithConcurrency(receivedPkg.media, 4, async (m) => {
+            const driveFile = mediaMap.get(m.id.toLowerCase()) ?? null;
+            const blob = await downloadMediaFromCloud(m.id, driveFile);
+            if (!blob) {
+              missingCloudMedia.push(m.id);
+            } else {
+              const ext = m.mime.split("/")[1]?.replace("jpeg", "jpg") || "bin";
+              const file = new File([blob], `${m.id}.${ext}`, { type: m.mime || blob.type });
+              const uploaded = await api.uploadMedia(file);
+              if (uploaded.id !== m.id) {
+                idRemap.set(m.id.toLowerCase(), uploaded.id);
+              }
+              downloadedMediaCount += 1;
+            }
+            done += 1;
+            setMediaProgress({ done, total });
+          });
+        } finally {
+          setMediaProgress(null);
         }
         if (idRemap.size > 0) {
           receivedPkg.cards = receivedPkg.cards.map((c) => ({
@@ -1004,11 +1165,11 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
       }
 
       setPkg(receivedPkg);
-      setPkgFromCloud(true);
+      setPkgFromCloud(!target || target.name === IPAD_SYNC_FILENAME);
       const res: SyncDiffReport = await api.syncDiff(receivedPkg);
       initDiffSelection(res);
       const mediaMsg = downloadedMediaCount > 0 ? `、同步 ${downloadedMediaCount} 張圖片至電腦媒體庫` : "";
-      info(`☁️ 已從 Google Drive 載入 iPad 資料：${res.cards_new.length} 張新卡片、${res.cards_updated.length} 張兩邊不一致${mediaMsg}`);
+      info(`☁️ 已從 Google Drive 載入 ${target ? `「${target.name}」` : "iPad 資料"}：${res.cards_new.length} 張新卡片、${res.cards_updated.length} 張兩邊不一致${mediaMsg}`);
       if (missingCloudMedia.length > 0) {
         report(
           new Error(
@@ -1021,10 +1182,74 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
         );
       }
     } catch (err) {
-      report(err, "從 Google Drive 拉取 iPad 資料失敗");
+      setGoogleAuth(getGoogleAuthState());
+      report(err, target ? `從 Drive 載入「${target.name}」失敗` : "從 Google Drive 拉取 iPad 資料失敗");
     } finally {
       setCloudBusy(false);
       setComparing(false);
+    }
+  };
+
+  const handleUploadSnapshotToDrive = async () => {
+    if (!ensureCloudReady("上傳備份快照至 Drive")) return;
+    setCloudBusy(true);
+    try {
+      const data = isIpad ? await storage.syncExport() : await api.syncExport();
+      const dateStr = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      const fileName = `cardboard-snapshot-${isIpad ? "ipad" : "pc"}-${dateStr}.json`;
+      const rep = await uploadBackupSnapshotToCloud(
+        data,
+        fileName,
+        activeCloudCredential(),
+        loadLocalBlobForCurrentDevice,
+        (done, total) => setMediaProgress({ done, total }),
+      );
+      const imgNote = rep.total > 0 ? `、${rep.total} 張圖片（新上傳 ${rep.uploaded} 張）` : "";
+      info(`☁️ 已另存備份快照「${fileName}」（${data.cards.length} 張卡片${imgNote}）至 Google Drive`);
+      if (rep.missing.length > 0) {
+        report(new Error(`有 ${rep.missing.length} 張圖片在本機找不到檔案，未上傳`), "部分圖片未上傳");
+      }
+      if (driveFiles !== null) {
+        void refreshDriveFiles();
+      }
+    } catch (err) {
+      setGoogleAuth(getGoogleAuthState());
+      report(err, "上傳備份快照至 Drive 失敗");
+    } finally {
+      setMediaProgress(null);
+      setCloudBusy(false);
+    }
+  };
+
+  const handlePullPcBackupFromDrive = async () => {
+    if (!ensureCloudReady("從 Drive 還原電腦備份")) return;
+    setCloudBusy(true);
+    setApplying(true);
+    try {
+      const pcPkg = await pullPcBackupFromCloud(activeCloudCredential());
+      await executePcOverwriteRestore(pcPkg, "從 Google Drive 完整覆蓋還原失敗");
+    } catch (err) {
+      setGoogleAuth(getGoogleAuthState());
+      report(err, "從 Google Drive 還原電腦備份失敗");
+    } finally {
+      setCloudBusy(false);
+      setApplying(false);
+    }
+  };
+
+  const handlePcDriveFileOverwrite = async (file: DriveBackupFile) => {
+    if (!ensureCloudReady("從 Drive 清單還原")) return;
+    setCloudBusy(true);
+    setApplying(true);
+    try {
+      const receivedPkg = await downloadDriveBackupById(file.id, file.name, activeCloudCredential());
+      await executePcOverwriteRestore(receivedPkg, `以「${file.name}」覆蓋還原失敗`);
+    } catch (err) {
+      setGoogleAuth(getGoogleAuthState());
+      report(err, `從 Drive 還原「${file.name}」失敗`);
+    } finally {
+      setCloudBusy(false);
+      setApplying(false);
     }
   };
 
@@ -1202,8 +1427,9 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
         selectedUpdateMindmapBoardIds.size === (diff.mindmap_titles_updated?.length ?? 0);
       if (pkgFromCloud && allSelected) {
         try {
-          await markIpadPackageMerged(cloudCredential.trim(), pkg.exported_at);
+          await markIpadPackageMerged(activeCloudCredential(), pkg.exported_at);
         } catch (markErr) {
+          setGoogleAuth(getGoogleAuthState());
           report(markErr, "合併已完成，但雲端「已合併」標記寫入失敗（iPad 下次上傳可能會多跳一次覆蓋確認）");
         }
       }
@@ -1257,21 +1483,321 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
             <span className="facet-badge">{isIpad ? "iPad" : "電腦版"}</span>
           </div>
           <div className="sync-head-actions">
-            <button
-              type="button"
-              onClick={() => setShowKeyInput((v) => !v)}
-              aria-expanded={showKeyInput}
-              title="設定或檢視 Google Drive 金鑰"
-            >
-              🔑 金鑰設定
-            </button>
             <button type="button" className="icon-btn" onClick={onClose} aria-label="關閉視窗">
               ✕
             </button>
           </div>
         </div>
 
-        {showKeyInput && (
+        {!isIpad && (
+          <>
+            <div className="sync-section">
+              <div className="sync-section-title">與 iPad 同步</div>
+              <div className="sync-actions">
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => void handleUploadPcBackupToCloud()}
+                  disabled={cloudBusy}
+                  title="將電腦端完整資料與用到的圖檔上傳至 Google Drive，供 iPad 下載覆蓋，也可在換電腦還原時補回圖片"
+                >
+                  {cloudBusy ? "雲端處理中…" : "☁️ 上傳雲端備份 (含圖檔，供 iPad)"}
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => void handlePullIpadFromCloud()}
+                  disabled={cloudBusy}
+                  title="從 Google Drive 讀取 iPad 上傳的變更，比對後勾選要併入的卡片（與「合併卡片」相同的流程，只是檔案來自 Drive）"
+                >
+                  {cloudBusy ? "雲端處理中…" : "☁️ 拉取 iPad 資料 (Drive)"}
+                </button>
+              </div>
+              <p className="sync-section-desc">
+                上傳：電腦端完整資料加圖檔，更新 Drive 上的主備份，供 iPad 拉取；也是換電腦後還原圖片的來源。
+                <br />
+                拉取：讀取 iPad 上傳的變更，比對後勾選要併入的卡片、標籤、連結與白板位置。
+              </p>
+            </div>
+
+            {/* 定時自動備份設定面板（選項 2-A） */}
+            <div className="sync-section">
+              <div className="sync-section-title">備份</div>
+              <label
+                style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}
+              >
+                <input
+                  type="checkbox"
+                  checked={autoBackupCfg.enabled}
+                  onChange={(e) => saveBackupSettings({ enabled: e.target.checked })}
+                />
+                <span>⏱️ 啟用本機固定檔案定時自動備份（支援開機錯時補償）</span>
+              </label>
+              {autoBackupCfg.enabled && (
+                <div
+                  className="muted"
+                  style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}
+                >
+                  <span>
+                    {autoBackupCfg.scheduleType === "daily"
+                      ? `每天 ${autoBackupCfg.dailyTime}`
+                      : `每隔 ${autoBackupCfg.intervalHours} 小時`}
+                    ｜上次自動備份：{lastBackupTime ? new Date(lastBackupTime).toLocaleString() : "尚無紀錄"}
+                  </span>
+                  {!autoBackupCfg.targetPath.trim() && (
+                    <span
+                      style={{ color: "var(--warn)" }}
+                    >
+                      ⚠️ 尚未選擇備份檔案位置
+                    </span>
+                  )}
+                </div>
+              )}
+              <div className="sync-actions">
+                <button
+                  type="button"
+                  onClick={() => void exportBackup()}
+                  title="下載電腦端完整資料的 JSON 檔。不含圖檔本身；圖檔請用「上傳雲端備份」"
+                >
+                  📥 匯出完整備份 (.json)
+                </button>
+                {autoBackupCfg.enabled && (
+                  <button
+                    type="button"
+                    onClick={() => void handleManualBackupNow()}
+                    disabled={savingBackupNow || !autoBackupCfg.targetPath.trim()}
+                    title="立即備份到固定檔案；內容有變動時，舊版會先留進歷史資料夾"
+                  >
+                    {savingBackupNow ? "備份中…" : "立即備份一次"}
+                  </button>
+                )}
+              </div>
+              <p className="sync-section-desc">
+                匯出完整備份：電腦端的全部資料（卡片、白板、日誌、文獻等）；圖檔本身不在內，圖檔請用「上傳雲端備份」。
+              </p>
+              {autoBackupCfg.enabled && (
+                <details className="sync-fold-inner">
+                  <summary>排程與備份檔案位置設定</summary>
+                  <div
+                    style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 6 }}
+                  >
+                    <div
+                      className="muted"
+                      style={{ fontSize: 11 }}
+                    >
+                      內容與「匯出完整備份」相同（不含圖檔）。同一個檔案每次更新；內容有變動時，舊版會先存進該檔案旁的
+                      cardboard_backups 資料夾（保留最新 3 份＋近 14 天每天最新一份）。
+                    </div>
+                    <div className="muted">本機固定備份檔案：</div>
+                    <div
+                      className="field-row"
+                      style={{ margin: 0, display: "flex", alignItems: "center", gap: 6 }}
+                    >
+                      <input
+                        readOnly
+                        value={autoBackupCfg.targetPath}
+                        onClick={() => void handlePickBackupPath()}
+                        placeholder="點擊右側「瀏覽選取…」指定備份 .json 檔案位置"
+                        title={autoBackupCfg.targetPath || "點擊瀏覽選取備份檔案位置"}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          fontFamily: "monospace",
+                          fontSize: 12,
+                          padding: "4px 8px",
+                          cursor: "pointer",
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handlePickBackupPath()}
+                        disabled={pickingBackupPath || savingBackupNow}
+                        style={{ fontSize: 12, padding: "4px 10px", flexShrink: 0 }}
+                      >
+                        {pickingBackupPath ? "選取中…" : "📂 瀏覽選取…"}
+                      </button>
+                      {autoBackupCfg.targetPath && (
+                        <button
+                          type="button"
+                          onClick={() => saveBackupSettings({ targetPath: "" })}
+                          disabled={pickingBackupPath || savingBackupNow}
+                          title="清除備份路徑"
+                          style={{ fontSize: 12, padding: "4px 8px", flexShrink: 0 }}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                    <div
+                      style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}
+                    >
+                      <label
+                        style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                      >
+                        <input
+                          type="radio"
+                          name="scheduleType"
+                          checked={autoBackupCfg.scheduleType === "daily"}
+                          onChange={() => saveBackupSettings({ scheduleType: "daily" })}
+                        />
+                        <span>每天固定時間：</span>
+                        <input
+                          type="time"
+                          value={autoBackupCfg.dailyTime}
+                          onChange={(e) => saveBackupSettings({ dailyTime: e.target.value })}
+                          disabled={autoBackupCfg.scheduleType !== "daily"}
+                          style={{ padding: "2px 4px", fontSize: 12 }}
+                        />
+                      </label>
+                      <label
+                        style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                      >
+                        <input
+                          type="radio"
+                          name="scheduleType"
+                          checked={autoBackupCfg.scheduleType === "interval"}
+                          onChange={() => saveBackupSettings({ scheduleType: "interval" })}
+                        />
+                        <span>每隔：</span>
+                        <input
+                          type="number"
+                          min={0.5}
+                          max={48}
+                          step={0.5}
+                          value={autoBackupCfg.intervalHours}
+                          onChange={(e) => saveBackupSettings({ intervalHours: Number(e.target.value) || 1 })}
+                          disabled={autoBackupCfg.scheduleType !== "interval"}
+                          style={{ width: 52, padding: "2px 4px", fontSize: 12 }}
+                        />
+                        <span>小時</span>
+                      </label>
+                    </div>
+                  </div>
+                </details>
+              )}
+            </div>
+          </>
+        )}
+
+        <details
+          className="sync-fold"
+          open={connOpen}
+          onToggle={(e) => setConnOpen(e.currentTarget.open)}
+        >
+          <summary>
+            ☁️ 雲端連線設定
+            <span
+              className={`facet-badge sync-badge ${cloudConfigured ? "green" : "amber"}`}
+              style={{ marginLeft: 8 }}
+            >
+              {cloudConfigured
+                ? authMode === "oauth" ? "已登入" : "金鑰已設定"
+                : authMode === "oauth" ? "尚未登入" : "尚未設定金鑰"}
+            </span>
+          </summary>
+        <div
+          className="resolve-box"
+          style={{ display: "flex", flexDirection: "column", gap: 8 }}
+        >
+          <div
+            style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}
+          >
+            <div
+              className="tabs"
+              role="tablist"
+              aria-label="Google Drive 認證方式"
+              style={{ margin: 0 }}
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === "key"}
+                className={authMode === "key" ? "on" : ""}
+                onClick={() => switchAuthMode("key")}
+                disabled={cloudBusy}
+              >
+                🔑 金鑰模式（日常免登）
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === "oauth"}
+                className={authMode === "oauth" ? "on" : ""}
+                onClick={() => switchAuthMode("oauth")}
+                disabled={cloudBusy}
+              >
+                👤 Google 帳號登入（換裝置／免金鑰）
+              </button>
+            </div>
+            {authMode === "oauth" && (
+              <span className={`facet-badge sync-badge ${googleAuth.signedIn ? "green" : "amber"}`}>
+                {googleAuth.signedIn
+                  ? `已登入（有效至 ${new Date(googleAuth.expiresAt).toLocaleTimeString()}）`
+                  : "尚未登入"}
+              </span>
+            )}
+          </div>
+
+          {authMode === "oauth" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={handleGoogleSignIn}
+                  disabled={cloudBusy}
+                >
+                  {googleAuth.signedIn ? "🔄 切換 Google 帳號" : "👤 使用 Google 帳號登入"}
+                </button>
+                {googleAuth.signedIn && (
+                  <button
+                    type="button"
+                    onClick={handleGoogleSignOut}
+                    disabled={cloudBusy}
+                  >
+                    登出
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowOAuthClientInput((v) => !v)}
+                  aria-expanded={showOAuthClientInput}
+                  style={{ fontSize: 12, marginLeft: "auto" }}
+                >
+                  ⚙️ Client ID 設定
+                </button>
+              </div>
+              {showOAuthClientInput && (
+                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                  <span className="muted">
+                    Google OAuth Client ID（與金鑰同專案即可互通備份；若已於 .env 設定 VITE_GDRIVE_OAUTH_CLIENT_ID 則免填）
+                  </span>
+                  <input
+                    type="text"
+                    value={oauthClientId}
+                    onChange={(e) => {
+                      setOauthClientId(e.target.value);
+                      saveOAuthClientId(e.target.value);
+                    }}
+                    placeholder="xxxxxxxx.apps.googleusercontent.com"
+                    style={{ width: "100%", fontFamily: "monospace", fontSize: 12 }}
+                  />
+                </label>
+              )}
+            </div>
+          )}
+
+          {mediaProgress && (
+            <div
+              className="muted"
+              style={{ fontSize: 12 }}
+            >
+              ☁️ 正在處理雲端圖片：{mediaProgress.done} / {mediaProgress.total}…
+            </div>
+          )}
+        </div>
+
+        {authMode === "key" && (
           <label className="sync-section">
             <span className="sync-section-title">
               Google Drive 金鑰（<code>CLIENT_ID|CLIENT_SECRET|REFRESH_TOKEN</code>）
@@ -1288,16 +1814,119 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
             />
           </label>
         )}
+        </details>
+
+        <details className="sync-fold">
+          <summary>📂 Google Drive 備份檔案（瀏覽、另存快照、指定版本）</summary>
+        <div
+          className="resolve-box"
+          style={{ display: "flex", flexDirection: "column", gap: 8 }}
+        >
+          <p className="sync-section-desc">
+            列出 Drive 上所有 cardboard-*.json（主備份、iPad 變更檔、快照），可針對特定版本比對合併或還原。
+          </p>
+          <div className="sync-actions">
+            <button
+              type="button"
+              onClick={() => void refreshDriveFiles()}
+              disabled={cloudBusy || driveListLoading}
+              style={{ fontSize: 12 }}
+            >
+              {driveListLoading ? "載入中…" : driveFiles ? "🔄 重新整理清單" : "📂 瀏覽 Drive 備份檔"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleUploadSnapshotToDrive()}
+              disabled={cloudBusy || applying}
+              style={{ fontSize: 12 }}
+              title="以帶時間戳的新檔名上傳目前完整備份與圖檔，不覆蓋主備份檔"
+            >
+              ☁️ 另存時間戳快照至 Drive (含圖檔)
+            </button>
+          </div>
+          <p className="sync-section-desc">
+            另存快照：把目前完整資料與圖檔另存成帶時間戳的新檔（cardboard-snapshot-…），不會覆蓋「上傳雲端備份」的主備份檔，iPad 的一鍵拉取也不會用到它。適合在大量整理或還原前留一個可指定還原的時間點。
+            <br />
+            目前沒有自動清除快照的機制，需自行到 Drive 刪除；清單只顯示最新 100 個檔案。
+          </p>
+
+          {driveFiles !== null &&
+            (driveFiles.length === 0 ? (
+              <div
+                className="muted"
+                style={{ fontSize: 12 }}
+              >
+                目前 Google Drive 上找不到任何 Cardboard 備份檔（cardboard-*.json）。
+              </div>
+            ) : (
+              <div
+                className="sync-diff-list"
+                style={{ maxHeight: 170, overflow: "auto" }}
+              >
+                {driveFiles.map((f) => (
+                  <div
+                    key={f.id}
+                    className="sync-diff-item"
+                    style={{ gap: 8, flexWrap: "wrap" }}
+                  >
+                    <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 180, flex: 1 }}>
+                      <strong style={{ fontSize: 12, wordBreak: "break-all" }}>{f.name}</strong>
+                      <span
+                        className="muted"
+                        style={{ fontSize: 11 }}
+                      >
+                        {formatSyncTime(f.modifiedTime)} · {formatByteSize(f.size)}
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      {isIpad ? (
+                        <button
+                          type="button"
+                          className="primary"
+                          style={{ fontSize: 11, padding: "2px 8px" }}
+                          disabled={cloudBusy}
+                          onClick={() => void handleIpadPullFileFromDrive(f)}
+                        >
+                          ☁️ 覆蓋同步
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            style={{ fontSize: 11, padding: "2px 8px" }}
+                            disabled={cloudBusy || applying}
+                            onClick={() => void handlePullIpadFromCloud(f)}
+                          >
+                            📂 比對合併
+                          </button>
+                          <button
+                            type="button"
+                            className="danger"
+                            style={{ fontSize: 11, padding: "2px 8px" }}
+                            disabled={cloudBusy || applying}
+                            onClick={() => void handlePcDriveFileOverwrite(f)}
+                          >
+                            ⚠️ 覆蓋還原
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ))}
+        </div>
+        </details>
 
         {isIpad ? (
           /* ==================== iPad 專屬介面 ==================== */
           <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 6 }}>
             <div className="resolve-box" style={{ padding: 12 }}>
               <div style={{ fontWeight: 600, marginBottom: 4 }}>
-                1. 從電腦版備份同步至 iPad（整庫覆蓋）
+                1. 從電腦版備份同步至 iPad（整庫覆蓋，圖片於背景自動補齊）
               </div>
               <p className="muted" style={{ margin: "0 0 10px 0", fontSize: 12 }}>
-                從 Google Drive 拉取電腦版匯出的最新備份並同步至 iPad。同步完成後會自動記錄時間戳，作為後續匯出 iPad 新增／修改卡片的基準。
+                從 Google Drive 拉取電腦版匯出的最新備份並同步至 iPad。文字資料會立即匯入，引用圖片將於背景自動補齊；同步完成後會自動記錄時間戳，作為後續匯出 iPad 新增／修改卡片的基準。
               </p>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <button
@@ -1476,71 +2105,53 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
         ) : (
           /* ==================== 電腦版專屬介面 ==================== */
           <>
-            <div className="sync-section">
-              <div className="sync-section-title">本機檔案</div>
-              <p className="sync-section-desc">
-                匯出完整備份：電腦端的全部資料（卡片、白板、日誌、文獻等）；圖檔本身不在內，請用下方雲端備份。
-                <br />
-                合併卡片：從 JSON 挑選要併入的卡片，只處理卡片、標籤、連結與白板位置，不刪除任何東西。
-                <br />
-                完整覆蓋還原：把整個資料庫換成 JSON 的內容。
-              </p>
-              <div className="sync-actions">
-                <button
-                  type="button"
-                  onClick={() => void exportBackup()}
-                  title="下載電腦端完整資料的 JSON 檔。不含圖檔本身；圖檔請用「上傳雲端備份」"
-                >
-                  📥 匯出完整備份 (.json)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={cloudBusy}
-                  title="從 JSON 檔（iPad 變更檔、舊備份、其他電腦的備份皆可）比對差異，勾選要併入的卡片。只處理卡片、標籤、連結與白板位置；不會刪除任何東西，也不會動日誌、文獻、問題白板等資料"
-                >
-                  📂 合併卡片…
-                </button>
-                <button
-                  type="button"
-                  className="danger"
-                  onClick={() => overwriteInputRef.current?.click()}
-                  disabled={cloudBusy}
-                  title="【危險】把整個資料庫換成所選 JSON 備份的內容（還原前會自動留一份目前資料庫的快照）"
-                >
-                  ⚠️ 完整覆蓋還原…
-                </button>
+            <details className="sync-fold">
+              <summary>匯入與還原</summary>
+              <div className="sync-section">
+                <div className="sync-section-title">合併匯入（不會刪除任何東西）</div>
+                <p className="sync-section-desc">
+                  從 JSON 挑選要併入的卡片（iPad 變更檔、舊備份、其他電腦的備份皆可），只處理卡片、標籤、連結與白板位置。
+                </p>
+                <div className="sync-actions">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={cloudBusy}
+                    title="從 JSON 檔（iPad 變更檔、舊備份、其他電腦的備份皆可）比對差異，勾選要併入的卡片。只處理卡片、標籤、連結與白板位置；不會刪除任何東西，也不會動日誌、文獻、問題白板等資料"
+                  >
+                    📂 合併卡片…
+                  </button>
+                </div>
               </div>
-            </div>
-
-            <div className="sync-section">
-              <div className="sync-section-title">Google Drive（與 iPad 同步）</div>
-              <p className="sync-section-desc">
-                上傳雲端備份＝電腦端完整資料加上圖檔（本機 JSON 備份不含圖檔），供 iPad 拉取，也是換電腦後還原圖片的來源。
-                <br />
-                iPad 上傳變更後，從這裡拉取並比對合併（只併入卡片、標籤、連結與白板位置）。
-              </p>
-              <div className="sync-actions">
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => void handleUploadPcBackupToCloud()}
-                  disabled={cloudBusy}
-                  title="將電腦端完整資料與用到的圖檔上傳至 Google Drive，供 iPad 下載覆蓋，也可在換電腦還原時補回圖片"
-                >
-                  {cloudBusy ? "雲端處理中…" : "☁️ 上傳雲端備份 (含圖檔，供 iPad)"}
-                </button>
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => void handlePullIpadFromCloud()}
-                  disabled={cloudBusy}
-                  title="從 Google Drive 讀取 iPad 上傳的變更，比對後勾選要併入的卡片（與「合併卡片」相同的流程，只是檔案來自 Drive）"
-                >
-                  {cloudBusy ? "雲端處理中…" : "☁️ 拉取 iPad 資料 (Drive)"}
-                </button>
+              <div className="sync-section sync-danger">
+                <div className="sync-section-title">⚠️ 完整覆蓋還原（危險）</div>
+                <p className="sync-section-desc">
+                  把整個資料庫換成備份的內容。還原前會先補回缺少的圖檔，並自動留一份目前資料庫的快照。
+                  <br />
+                  「還原最新主備份」讀取 Drive 上固定檔名 cardboard-pc-backup.json（「上傳雲端備份」更新的那個檔）；要還原快照或其他版本，請到上方「Google Drive 備份檔案」清單，在該檔那一列按「覆蓋還原」。
+                </p>
+                <div className="sync-actions">
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={() => overwriteInputRef.current?.click()}
+                    disabled={cloudBusy}
+                    title="【危險】把整個資料庫換成所選 JSON 備份的內容（還原前會自動留一份目前資料庫的快照）"
+                  >
+                    ⚠️ 以檔案完整覆蓋還原…
+                  </button>
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={() => void handlePullPcBackupFromDrive()}
+                    disabled={cloudBusy || applying}
+                    title="從 Google Drive 下載最新的電腦端完整備份並補回缺失圖檔後覆蓋還原（還原前會自動留整庫快照）"
+                  >
+                    {cloudBusy ? "雲端處理中…" : "⚠️ 還原最新主備份 (Drive，含補圖)"}
+                  </button>
+                </div>
               </div>
-            </div>
+            </details>
 
             <input
               ref={fileInputRef}
@@ -1557,119 +2168,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
               onChange={(e) => void handlePcOverwriteImport(e)}
             />
 
-            {/* 定時自動備份設定面板（選項 2-A） */}
-            <div className="resolve-box" style={{ padding: 10, marginTop: 8, fontSize: 12 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
-                  <input
-                    type="checkbox"
-                    checked={autoBackupCfg.enabled}
-                    onChange={(e) => saveBackupSettings({ enabled: e.target.checked })}
-                  />
-                  <span>⏱️ 啟用本機固定檔案定時自動備份（支援開機錯時補償）</span>
-                </label>
-                {lastBackupTime && (
-                  <span className="muted" style={{ fontSize: 11 }}>
-                    上次自動備份：{new Date(lastBackupTime).toLocaleString()}
-                  </span>
-                )}
-              </div>
 
-              {autoBackupCfg.enabled && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 6 }}>
-                  <div className="muted" style={{ fontSize: 11 }}>
-                    內容與「匯出完整備份」相同（不含圖檔）。同一個檔案每次更新；內容有變動時，舊版會先存進該檔案旁的
-                    cardboard_backups 資料夾（保留最新 3 份＋近 14 天每天最新一份）。
-                  </div>
-                  <div className="field-row" style={{ margin: 0, display: "flex", alignItems: "center", gap: 6 }}>
-                    <span className="muted" style={{ minWidth: 120 }}>本機固定備份檔案：</span>
-                    <input
-                      readOnly
-                      value={autoBackupCfg.targetPath}
-                      onClick={() => void handlePickBackupPath()}
-                      placeholder="點擊右側「瀏覽選取…」指定備份 .json 檔案位置"
-                      title={autoBackupCfg.targetPath || "點擊瀏覽選取備份檔案位置"}
-                      style={{
-                        flex: 1,
-                        fontFamily: "monospace",
-                        fontSize: 12,
-                        padding: "4px 8px",
-                        cursor: "pointer",
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handlePickBackupPath()}
-                      disabled={pickingBackupPath || savingBackupNow}
-                      style={{ fontSize: 12, padding: "4px 10px", flexShrink: 0 }}
-                    >
-                      {pickingBackupPath ? "選取中…" : "📂 瀏覽選取…"}
-                    </button>
-                    {autoBackupCfg.targetPath && (
-                      <button
-                        type="button"
-                        onClick={() => saveBackupSettings({ targetPath: "" })}
-                        disabled={pickingBackupPath || savingBackupNow}
-                        title="清除備份路徑"
-                        style={{ fontSize: 12, padding: "4px 8px", flexShrink: 0 }}
-                      >
-                        ✕
-                      </button>
-                    )}
-                  </div>
-
-                  <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                      <input
-                        type="radio"
-                        name="scheduleType"
-                        checked={autoBackupCfg.scheduleType === "daily"}
-                        onChange={() => saveBackupSettings({ scheduleType: "daily" })}
-                      />
-                      <span>每天固定時間：</span>
-                      <input
-                        type="time"
-                        value={autoBackupCfg.dailyTime}
-                        onChange={(e) => saveBackupSettings({ dailyTime: e.target.value })}
-                        disabled={autoBackupCfg.scheduleType !== "daily"}
-                        style={{ padding: "2px 4px", fontSize: 12 }}
-                      />
-                    </label>
-
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                      <input
-                        type="radio"
-                        name="scheduleType"
-                        checked={autoBackupCfg.scheduleType === "interval"}
-                        onChange={() => saveBackupSettings({ scheduleType: "interval" })}
-                      />
-                      <span>每隔：</span>
-                      <input
-                        type="number"
-                        min={0.5}
-                        max={48}
-                        step={0.5}
-                        value={autoBackupCfg.intervalHours}
-                        onChange={(e) => saveBackupSettings({ intervalHours: Number(e.target.value) || 1 })}
-                        disabled={autoBackupCfg.scheduleType !== "interval"}
-                        style={{ width: 52, padding: "2px 4px", fontSize: 12 }}
-                      />
-                      <span>小時</span>
-                    </label>
-
-                    <button
-                      type="button"
-                      onClick={() => void handleManualBackupNow()}
-                      disabled={savingBackupNow || !autoBackupCfg.targetPath.trim()}
-                      title="立即備份到上方的固定檔案；內容有變動時，舊版會先留進歷史資料夾"
-                      style={{ marginLeft: "auto", fontSize: 11, padding: "3px 8px" }}
-                    >
-                      {savingBackupNow ? "備份中…" : "立即備份一次"}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
 
             {comparing && <div className="muted pad">正在比對資料庫差異…</div>}
 
@@ -2157,37 +2656,46 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
               </div>
             )}
 
-            <div className="modal-actions" style={{ marginTop: 8 }}>
-              <button type="button" onClick={onClose} disabled={applying}>
-                取消
-              </button>
-              {hasChanges && (
+            {diff && (
+              <div
+                className="modal-actions"
+                style={{ marginTop: 8 }}
+              >
                 <button
                   type="button"
-                  className="primary"
-                  disabled={
-                    applying ||
-                    (selectedNewCardIds.size === 0 &&
-                      selectedUpdateCardIds.size === 0 &&
-                      selectedNewStreamIds.size === 0 &&
-                      selectedUpdateStreamIds.size === 0 &&
-                      selectedNewMindNodeIds.size === 0 &&
-                      selectedUpdateMindNodeIds.size === 0 &&
-                      selectedUpdateMindmapBoardIds.size === 0 &&
-                      diff.tags_new.length === 0 &&
-                      diff.links_new.length === 0 &&
-                      diff.card_tags_new.length === 0 &&
-                      diff.board_cards_new.length === 0 &&
-                      (diff.daily_stream_cards_new?.length ?? 0) === 0)
-                  }
-                  onClick={() => void applyChanges()}
+                  onClick={onClose}
+                  disabled={applying}
                 >
-                  {applying
-                    ? "套用中…"
-                    : `確認套用所選變更（新卡 ${selectedNewCardIds.size}＋更新 ${selectedUpdateCardIds.size}＋日誌 ${selectedNewStreamIds.size + selectedUpdateStreamIds.size}＋心智圖 ${selectedNewMindNodeIds.size + selectedUpdateMindNodeIds.size + selectedUpdateMindmapBoardIds.size}）`}
+                  取消
                 </button>
-              )}
-            </div>
+                {hasChanges && (
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={
+                      applying ||
+                      (selectedNewCardIds.size === 0 &&
+                        selectedUpdateCardIds.size === 0 &&
+                        selectedNewStreamIds.size === 0 &&
+                        selectedUpdateStreamIds.size === 0 &&
+                        selectedNewMindNodeIds.size === 0 &&
+                        selectedUpdateMindNodeIds.size === 0 &&
+                        selectedUpdateMindmapBoardIds.size === 0 &&
+                        diff.tags_new.length === 0 &&
+                        diff.links_new.length === 0 &&
+                        diff.card_tags_new.length === 0 &&
+                        diff.board_cards_new.length === 0 &&
+                        (diff.daily_stream_cards_new?.length ?? 0) === 0)
+                    }
+                    onClick={() => void applyChanges()}
+                  >
+                    {applying
+                      ? "套用中…"
+                      : `確認套用所選變更（新卡 ${selectedNewCardIds.size}＋更新 ${selectedUpdateCardIds.size}＋日誌 ${selectedNewStreamIds.size + selectedUpdateStreamIds.size}＋心智圖 ${selectedNewMindNodeIds.size + selectedUpdateMindNodeIds.size + selectedUpdateMindmapBoardIds.size}）`}
+                  </button>
+                )}
+              </div>
+            )}
           </>
         )}
       </div>

@@ -752,6 +752,14 @@ summary .add { float: right; border: 0; background: transparent; }
 .sync-diff-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; max-height: 48vh; padding-right: 4px; }
 .sync-diff-item { padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .sync-check-row { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; font-size: 13px; }
+.sync-modal-card details.sync-fold { margin-top: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-size: 12px; }
+.sync-fold > summary { font-weight: 600; }
+.sync-fold[open] > summary { margin-bottom: 8px; }
+.sync-fold > :not(summary) + * { margin-top: 8px; }
+.sync-fold .resolve-box, .sync-fold .sync-section { padding: 0; border: 0; background: transparent; }
+.sync-fold .sync-section.sync-danger { padding: 8px; border: 1px solid var(--danger); border-radius: 6px; }
+.sync-modal-card details.sync-fold-inner { margin-top: 0; }
+.sync-fold-inner > summary { font-size: 12px; color: var(--muted); }
 .diff-view-box { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); font-size: 12px; }
 .diff-pane { display: flex; flex-direction: column; gap: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; overflow: hidden; }
 .diff-pane.new { border-color: var(--accent); }
