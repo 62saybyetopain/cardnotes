@@ -8,6 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api } from "../api";
 import type { BoardQuestionNode, BoardSummary, QuestionPage, QuestionPageSelf, QuestionRelation, QuestionRelationEdge, QuestionRelationType, QuestionStatus } from "../types";
 import { QUESTION_DIRECTED_RELATIONS, QUESTION_RELATION_LABELS, QUESTION_RELATION_TYPES } from "../types";
+import { BoardDeleteDialog } from "./BoardDeleteDialog";
 import { MindMap } from "./MindMap";
 
 interface Props {
@@ -651,6 +652,8 @@ export function QuestionNavigator({ open, onClose, boardId, boards, onSelectBoar
   const [allRels, setAllRels] = useState<QuestionRelationEdge[] | null>([]); // null＝載入失敗（錯誤已報）
   const relSeq = useRef(0);
   const [treeOpen, setTreeOpen] = useState(false);
+  const [moveModalBoardId, setMoveModalBoardId] = useState<string | null>(null);
+  const [deletingBoardId, setDeletingBoardId] = useState<string | null>(null);
   const treeRef = useRef<HTMLDivElement>(null);
   const seq = useRef(0);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -1287,7 +1290,33 @@ export function QuestionNavigator({ open, onClose, boardId, boards, onSelectBoar
           </button>
         )}
         {navTab === "path" && (
-          <button className="qnav-btn" disabled={!page || busy} onClick={() => void addQuestion()}>
+          <button
+            type="button"
+            className="qnav-btn"
+            disabled={!page || busy}
+            onClick={() => setMoveModalBoardId(treeOpen && source ? source : page?.self.board_id ?? null)}
+            title="將目前白板（或樹狀圖所選白板）轉為母白板，或移動到其他白板底下"
+          >
+            ⇄ 移動白板
+          </button>
+        )}
+        {navTab === "path" && (
+          <button
+            type="button"
+            className="qnav-btn"
+            disabled={!page || busy}
+            onClick={() => setDeletingBoardId(treeOpen && source ? source : page?.self.board_id ?? null)}
+            title="刪除或封存目前白板（或樹狀圖所選白板）"
+          >
+            刪除白板
+          </button>
+        )}
+        {navTab === "path" && (
+          <button
+            className="qnav-btn"
+            disabled={!page || busy}
+            onClick={() => void addQuestion()}
+          >
             ＋ 新增問題
           </button>
         )}
@@ -1505,6 +1534,189 @@ export function QuestionNavigator({ open, onClose, boardId, boards, onSelectBoar
       </div>
       </>
       )}
+      {moveModalBoardId && (
+        <MoveBoardModal
+          boardId={moveModalBoardId}
+          boards={boards}
+          onClose={() => setMoveModalBoardId(null)}
+          onMoved={async (msg) => {
+            setMoveModalBoardId(null);
+            onBoardsChanged();
+            await refresh();
+            info?.(msg);
+          }}
+          report={report}
+        />
+      )}
+      {deletingBoardId && (
+        <BoardDeleteDialog
+          boardId={deletingBoardId}
+          onClose={() => setDeletingBoardId(null)}
+          onDone={() => {
+            const deletedId = deletingBoardId;
+            setDeletingBoardId(null);
+            onBoardsChanged();
+            if (deletedId === boardId) {
+              const fallback = parentId ?? boards.find((b) => b.id !== deletedId && !b.question?.archived_at)?.id;
+              if (fallback) onSelectBoard(fallback);
+            } else {
+              void refresh();
+            }
+          }}
+          report={report}
+        />
+      )}
+    </div>
+  );
+}
+
+function MoveBoardModal(props: {
+  boardId: string;
+  boards: BoardSummary[];
+  onClose(): void;
+  onMoved(msg: string): Promise<void>;
+  report(e: unknown, prefix?: string): void;
+}) {
+  const { boardId, boards, onClose, onMoved, report } = props;
+  const targetBoard = boards.find((b) => b.id === boardId);
+  const isQuestion = Boolean(targetBoard?.question);
+  const currentParentId = targetBoard?.question?.parent_board_id ?? null;
+
+  const blockedIds = useMemo(() => {
+    const blocked = new Set<string>([boardId]);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const b of boards) {
+        const pid = b.question?.parent_board_id;
+        if (pid && blocked.has(pid) && !blocked.has(b.id)) {
+          blocked.add(b.id);
+          changed = true;
+        }
+      }
+    }
+    return blocked;
+  }, [boardId, boards]);
+
+  const candidates = useMemo(
+    () => boards.filter((b) => !blockedIds.has(b.id) && b.id !== currentParentId && !b.question?.archived_at),
+    [blockedIds, boards, currentParentId],
+  );
+
+  const [action, setAction] = useState<"root" | "parent">(isQuestion ? "root" : "parent");
+  const [destId, setDestId] = useState<string>(candidates[0]?.id ?? "");
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (candidates.length > 0 && !candidates.some((c) => c.id === destId)) {
+      setDestId(candidates[0].id);
+    }
+  }, [candidates, destId]);
+
+  const canSubmit = !submitting && (action === "root" ? isQuestion : Boolean(destId));
+
+  const submit = async () => {
+    if (!canSubmit) return;
+    setSubmitting(true);
+    try {
+      const nextParent = action === "root" ? null : destId;
+      await api.moveBoardQuestion(boardId, nextParent);
+      const destName = nextParent ? boards.find((b) => b.id === nextParent)?.name ?? "" : "";
+      await onMoved(
+        nextParent === null
+          ? `已將「${targetBoard?.name ?? ""}」轉為母白板`
+          : `已將「${targetBoard?.name ?? ""}」移至「${destName}」底下`,
+      );
+    } catch (e) {
+      report(e, "移動白板失敗");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="modal"
+      role="dialog"
+      aria-label="移動白板"
+    >
+      <div
+        className="modal-card"
+        style={{ maxWidth: 440 }}
+      >
+        <h4>移動白板：「{targetBoard?.name ?? ""}」</h4>
+        <div
+          className="field-row"
+          style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8, fontSize: 13 }}
+        >
+          <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: isQuestion ? "pointer" : "default" }}>
+            <input
+              type="radio"
+              name="moveBoardAction"
+              checked={action === "root"}
+              disabled={!isQuestion || submitting}
+              onChange={() => setAction("root")}
+            />
+            <span>
+              轉為母白板（移至最上層{!isQuestion ? "，目前已經是母白板" : ""}）
+            </span>
+          </label>
+          <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+            <input
+              type="radio"
+              name="moveBoardAction"
+              checked={action === "parent"}
+              disabled={submitting || candidates.length === 0}
+              onChange={() => setAction("parent")}
+            />
+            <span>移動到其他白板底下</span>
+          </label>
+          {action === "parent" &&
+            (candidates.length === 0 ? (
+              <div
+                className="muted"
+                style={{ fontSize: 12 }}
+              >
+                沒有其他可移入的白板
+              </div>
+            ) : (
+              <select
+                value={destId}
+                disabled={submitting}
+                onChange={(e) => setDestId(e.target.value)}
+              >
+                {candidates.map((b) => (
+                  <option
+                    key={b.id}
+                    value={b.id}
+                  >
+                    {b.question ? `↳ ${b.name}` : b.name}
+                  </option>
+                ))}
+              </select>
+            ))}
+        </div>
+        <div
+          className="modal-actions"
+          style={{ marginTop: 14, justifyContent: "flex-end", gap: 8 }}
+        >
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={onClose}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            className="primary"
+            disabled={!canSubmit}
+            onClick={() => void submit()}
+          >
+            {submitting ? "處理中…" : "確認"}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

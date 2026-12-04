@@ -877,6 +877,28 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       }
     >();
     const batchErrors: string[] = [];
+    const failedPairs = new Set<(typeof pairs)[number]>();
+    const orphanPairs: (typeof pairs)[number][] = [];
+    let hasMultiCardHit = false;
+    const attachFailed = (p: (typeof pairs)[number], cand: (typeof candidates)[number] | null) => {
+      failedPairs.add(p);
+      if (!cand) {
+        orphanPairs.push(p);
+        return;
+      }
+      const key = `${cand.card.id}::${cand.blockIndex}`;
+      let grp = targetMap.get(key);
+      if (!grp) {
+        grp = {
+          card: cand.card,
+          blockIndex: cand.blockIndex,
+          blockLabel: cand.blockLabel,
+          pairs: [],
+        };
+        targetMap.set(key, grp);
+      }
+      grp.pairs.push(p);
+    };
 
     for (let i = 0; i < pairs.length; i++) {
       const p = pairs[i];
@@ -891,26 +913,31 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       const okHits: typeof candidates = [];
       const ambiguousHits: typeof candidates = [];
       const nearDiagnostics: string[] = [];
+      let nearCand: (typeof candidates)[number] | null = null;
       for (const cand of candidates) {
         const loc = locatePatchPair(cand.workingCode, p);
         if (loc.status === "ok") okHits.push(cand);
         else if (loc.status === "ambiguous") ambiguousHits.push(cand);
         else if (loc.status === "not_found" && loc.diagnostic && !loc.diagnostic.startsWith("原檔中找不到定位首行")) {
           nearDiagnostics.push(`「${cand.card.data.title || "（無標題）"}」：${formatLocateError(loc)}`);
+          nearCand = cand;
         }
       }
 
       if (ambiguousHits.length > 0) {
         const names = ambiguousHits.map((h) => `「${h.card.data.title || "（無標題）"}」`).join("、");
         batchErrors.push(`• 第 ${i + 1} 組定位代碼在卡片 ${names} 內出現多處重複匹配，無法唯一鎖定，請補充前後 1～2 行上下文`);
+        attachFailed(p, ambiguousHits[0]);
       } else if (okHits.length === 0) {
         const hint = nearDiagnostics.length > 0 ? `\n  ↳ ${nearDiagnostics.slice(0, 2).join("\n  ↳ ")}` : "";
         batchErrors.push(`• 第 ${i + 1} 組定位代碼在目前白板找不到任何匹配的卡片（首行：${firstLinePreview}）${hint}`);
+        attachFailed(p, nearDiagnostics.length === 1 ? nearCand : null);
       } else if (okHits.length > 1) {
         const names = okHits
           .map((h) => `「${h.card.data.title || "（無標題）"}」${h.blockLabel ? `（${h.blockLabel}）` : ""}`)
           .join("、");
         batchErrors.push(`• 第 ${i + 1} 組定位代碼同時符合多張卡片／代碼塊（${names}），無法唯一判定，請補充前後 1～2 行上下文`);
+        hasMultiCardHit = true;
       } else {
         const hit = okHits[0];
         const loc = locatePatchPair(hit.workingCode, p);
@@ -934,8 +961,17 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       }
     }
 
+    if (hasMultiCardHit) {
+      report(
+        new Error(`有組別同時符合多張卡片／代碼塊，無法唯一判定，已拒絕整批定位：\n${batchErrors.join("\n")}`),
+        "拒絕定位",
+      );
+      return;
+    }
+
     const resolvedTargets = Array.from(targetMap.values());
-    if (batchErrors.length > 0 || resolvedTargets.length === 0) {
+    if (resolvedTargets.length > 0) resolvedTargets[0].pairs.push(...orphanPairs);
+    if (resolvedTargets.length === 0) {
       report(
         new Error(`以下項目不符合定位條件，已拒絕整批定位：\n${batchErrors.join("\n")}`),
         "拒絕定位",
@@ -985,16 +1021,31 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           targetBlockIndex: matchedBlock ? matchedBlock.index : null,
           manualSource: "",
           pairs: t.pairs,
-          activePairIndex: 0,
+          activePairIndex: Math.max(
+            0,
+            t.pairs.findIndex((p) => failedPairs.has(p)),
+          ),
         });
       }
 
-      if (batchErrors.length > 0 || fileItems.length === 0) {
+      const okPairCount = fileItems.reduce((sum, f) => sum + f.pairs.filter((p) => !failedPairs.has(p)).length, 0);
+      const failedPairCount = pairs.length - okPairCount;
+      if (fileItems.length === 0 || okPairCount <= failedPairCount) {
         report(
-          new Error(`以下項目不符合定位條件，已拒絕整批定位：\n${batchErrors.join("\n")}`),
+          new Error(
+            `成功 ${okPairCount} 組、失敗 ${failedPairCount} 組，成功未多於失敗，已拒絕整批定位：\n${batchErrors.join("\n")}`,
+          ),
           "拒絕定位",
         );
         return;
+      }
+      if (batchErrors.length > 0) {
+        report(
+          new Error(
+            `成功 ${okPairCount} 組、失敗 ${failedPairCount} 組；能判斷歸屬的失敗組已放進視窗，請修改【尋找】內容並按「測試」（未全部對上前不會寫入任何檔案），其餘未納入：\n${batchErrors.join("\n")}`,
+          ),
+          "部分定位失敗",
+        );
       }
 
       setShowLocateModal(false);
@@ -3187,15 +3238,57 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
     () => nodes.filter((n): n is ImageFlowNode => n.type === "boardImage" && !!n.selected),
     [nodes],
   );
-  const selectedTransferCount = selectedCards.length + selectedLiteratures.length + selectedImages.length;
+  const selectedNotes = useMemo(
+    () => nodes.filter((n): n is NoteFlowNode => n.type === "boardNote" && !!n.selected),
+    [nodes],
+  );
+  const selectedGroups = useMemo(
+    () => nodes.filter((n): n is GroupFlowNode => n.type === "boardGroup" && !!n.selected),
+    [nodes],
+  );
+  const relatedGroups = useMemo(() => {
+    const groupNodes = nodes.filter((n): n is GroupFlowNode => n.type === "boardGroup");
+    if (groupNodes.length === 0) return [];
+    const hitIds = new Set<string>(selectedGroups.map((g) => g.id));
+    const selectedItems = [...selectedCards, ...selectedLiteratures, ...selectedImages, ...selectedNotes];
+    if (selectedItems.length > 0) {
+      const rects: GroupRect[] = groupNodes.map((n) => {
+        const g = saved.current.get(n.id);
+        return {
+          id: n.id,
+          x: g?.x ?? n.position.x,
+          y: g?.y ?? n.position.y,
+          w: g?.w ?? n.width ?? 360,
+          h: g?.h ?? n.height ?? 240,
+        };
+      });
+      for (const item of selectedItems) {
+        const box: LayoutBox =
+          item.type === "card"
+            ? nodeBox(item)
+            : {
+                id: item.id,
+                x: item.position.x,
+                y: item.position.y,
+                w: item.measured?.width ?? item.width ?? DEFAULT_CARD_W,
+                h: item.measured?.height ?? item.height ?? DEFAULT_CARD_H,
+              };
+        const hit = groupAtCenter(box, rects);
+        if (hit) hitIds.add(hit.id);
+      }
+    }
+    return groupNodes.filter((g) => hitIds.has(g.id));
+  }, [nodes, selectedCards, selectedGroups, selectedImages, selectedLiteratures, selectedNotes]);
+  const selectedTransferCount =
+    selectedCards.length + selectedLiteratures.length + selectedImages.length + selectedNotes.length;
   const [showTransferModal, setShowTransferModal] = useState(false);
 
-  // 批次複製或轉移已選取的卡片／文獻／圖片到指定白板或新建白板（嚴格先寫入目標白板成功，才從來源白板移除，確保零資料遺失）
   const executeBatchTransfer = useCallback(
     async (
       target: { type: "existing"; id: string; name: string } | { type: "new"; name: string },
       mode: "copy" | "move",
       switchAfter: boolean,
+      includeGroups: boolean,
     ) => {
       if (!boardId) return;
       if (target.type === "existing" && target.id === boardId) return;
@@ -3203,7 +3296,35 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       const curCards = nodesRef.current.filter((n): n is CardFlowNode => n.type === "card" && !!n.selected);
       const curLits = nodesRef.current.filter((n): n is LiteratureFlowNode => n.type === "boardLiterature" && !!n.selected);
       const curImgs = nodesRef.current.filter((n): n is ImageFlowNode => n.type === "boardImage" && !!n.selected);
-      if (curCards.length + curLits.length + curImgs.length === 0) return;
+      const curNotes = nodesRef.current.filter((n): n is NoteFlowNode => n.type === "boardNote" && !!n.selected);
+      const curSelGroups = nodesRef.current.filter((n): n is GroupFlowNode => n.type === "boardGroup" && !!n.selected);
+
+      const curGroups: GroupFlowNode[] = [];
+      if (includeGroups || curSelGroups.length > 0) {
+        const rects = savedGroupRects();
+        const hitIds = new Set<string>(curSelGroups.map((g) => g.id));
+        if (includeGroups) {
+          for (const item of [...curCards, ...curLits, ...curImgs, ...curNotes]) {
+            const box: LayoutBox =
+              item.type === "card"
+                ? nodeBox(item)
+                : {
+                    id: item.id,
+                    x: item.position.x,
+                    y: item.position.y,
+                    w: item.measured?.width ?? item.width ?? DEFAULT_CARD_W,
+                    h: item.measured?.height ?? item.height ?? DEFAULT_CARD_H,
+                  };
+            const hit = groupAtCenter(box, rects);
+            if (hit) hitIds.add(hit.id);
+          }
+        }
+        for (const n of nodesRef.current) {
+          if (n.type === "boardGroup" && hitIds.has(n.id)) curGroups.push(n);
+        }
+      }
+
+      if (curCards.length + curLits.length + curImgs.length + curNotes.length + curGroups.length === 0) return;
 
       let targetBoardId = "";
       let targetBoardName = "";
@@ -3228,15 +3349,37 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         targetBoardId = target.id;
         targetBoardName = target.name;
       }
-      // 移除重複宣告的 curLits / curImgs，直接沿用上方已取得之選取節點陣列。
-      const allSel = [...curCards, ...curLits, ...curImgs];
 
-      // 計算整批左上角基準點，保留各節點之間的相對排版位置並錨定於目標白板 (120, 120)
+      const allSel = [...curCards, ...curLits, ...curImgs, ...curNotes, ...curGroups];
+
+      let anchorX = 120;
+      let anchorY = 120;
+      if (!createdNewBoard) {
+        try {
+          const targetBoard = await api.getBoard(targetBoardId);
+          const existingBoxes: { x: number; y: number; h: number }[] = [
+            ...(targetBoard.cards ?? []).map((c) => ({ x: c.x, y: c.y, h: c.h ?? DEFAULT_CARD_H })),
+            ...(targetBoard.literatures ?? []).map((l) => ({ x: l.x, y: l.y, h: l.h ?? LIT_DEFAULT_H })),
+            ...(targetBoard.images ?? []).map((im) => ({ x: im.x, y: im.y, h: im.h })),
+            ...(targetBoard.notes ?? []).map((n) => ({ x: n.x, y: n.y, h: n.h ?? NOTE_DEFAULT_H })),
+            ...(targetBoard.groups ?? []).map((g) => ({ x: g.x, y: g.y, h: g.h })),
+            ...(targetBoard.questions ?? []).map((q) => ({ x: q.x, y: q.y, h: q.h })),
+          ];
+          if (existingBoxes.length > 0) {
+            anchorX = Math.min(...existingBoxes.map((b) => b.x));
+            anchorY = Math.max(...existingBoxes.map((b) => b.y + b.h)) + 80;
+          }
+        } catch (e) {
+          report(e, "讀取目標白板內容失敗，為避免覆蓋既有資料已中止轉移");
+          return;
+        }
+      }
+
       const minX = Math.min(...allSel.map((n) => n.position.x));
       const minY = Math.min(...allSel.map((n) => n.position.y));
       const mapPos = (x: number, y: number) => ({
-        x: snapRef.current ? snapToGridValue(120 + (x - minX), GRID_SIZE) : Math.round(120 + (x - minX)),
-        y: snapRef.current ? snapToGridValue(120 + (y - minY), GRID_SIZE) : Math.round(120 + (y - minY)),
+        x: snapRef.current ? snapToGridValue(anchorX + (x - minX), GRID_SIZE) : Math.round(anchorX + (x - minX)),
+        y: snapRef.current ? snapToGridValue(anchorY + (y - minY), GRID_SIZE) : Math.round(anchorY + (y - minY)),
       });
 
       let addedCards = 0;
@@ -3244,15 +3387,18 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       let addedLits = 0;
       let existedLits = 0;
       let addedImgs = 0;
+      let addedNotes = 0;
+      let addedGroups = 0;
       let failedCount = 0;
 
       const removedCardIds = new Set<string>();
       const removedLitIds = new Set<string>();
       const removedImgIds = new Set<string>();
+      const removedNoteIds = new Set<string>();
+      const removedGroupIds = new Set<string>();
       const transferredCardIds = new Set<string>();
       const oldToNewImageId = new Map<string, string>();
 
-      // 1. 處理卡片
       for (const cn of curCards) {
         const pos = mapPos(cn.position.x, cn.position.y);
         const geom = saved.current.get(cn.id);
@@ -3289,7 +3435,6 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         }
       }
 
-      // 2. 處理文獻
       for (const ln of curLits) {
         const pos = mapPos(ln.position.x, ln.position.y);
         const geom = saved.current.get(ln.id);
@@ -3307,7 +3452,10 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           addedLits++;
           okOnTarget = true;
         } catch (e: any) {
-          if (e?.status === 409) {
+          if (
+            e?.status === 409 ||
+            (e?.code === "VALIDATION_ERROR" && String(e?.message || "").includes("已經在這塊白板上"))
+          ) {
             existedLits++;
             okOnTarget = true;
           } else {
@@ -3326,7 +3474,6 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         }
       }
 
-      // 3. 處理圖片（含非破壞式裁切比例還原）
       for (const imn of curImgs) {
         const pos = mapPos(imn.position.x, imn.position.y);
         const { mediaId, w, h, cropX, cropY, cropW, cropH, imageId } = imn.data;
@@ -3360,7 +3507,69 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         }
       }
 
-      // 4. 若選取的圖片與選取的卡片原本有視覺連線，一併在目標白板重建連線
+      for (const nn of curNotes) {
+        const pos = mapPos(nn.position.x, nn.position.y);
+        const geom = saved.current.get(nn.id);
+        const w = geom?.w ?? nn.data.w ?? NOTE_DEFAULT_W;
+        const h = geom?.h ?? nn.data.h ?? NOTE_DEFAULT_H;
+        let okOnTarget = false;
+        try {
+          const created = await api.createBoardNote(targetBoardId, { x: pos.x, y: pos.y, w, h });
+          if (nn.data.text || (nn.data.color && nn.data.color !== "amber")) {
+            await api.patchBoardNote(targetBoardId, created.id, {
+              text: nn.data.text,
+              color: nn.data.color || "amber",
+            });
+          }
+          addedNotes++;
+          okOnTarget = true;
+        } catch (e) {
+          failedCount++;
+          report(e, "複製靈感筆記至目標白板失敗");
+        }
+        if (okOnTarget && mode === "move") {
+          try {
+            await api.deleteBoardNote(boardId, nn.data.noteId);
+            removedNoteIds.add(nn.data.noteId);
+          } catch (e) {
+            failedCount++;
+            report(e, "已複製靈感筆記到目標白板，但從目前白板移除失敗");
+          }
+        }
+      }
+
+      for (const gn of curGroups) {
+        const pos = mapPos(gn.position.x, gn.position.y);
+        const geom = saved.current.get(gn.id);
+        const w = geom?.w ?? gn.width ?? 360;
+        const h = geom?.h ?? gn.height ?? 240;
+        let okOnTarget = false;
+        try {
+          await api.createBoardGroup(targetBoardId, {
+            label: gn.data.label || "視覺分組",
+            x: pos.x,
+            y: pos.y,
+            w,
+            h,
+            color: gn.data.color || "slate",
+          });
+          addedGroups++;
+          okOnTarget = true;
+        } catch (e) {
+          failedCount++;
+          report(e, `複製分組框「${gn.data.label || "視覺分組"}」至目標白板失敗`);
+        }
+        if (okOnTarget && mode === "move") {
+          try {
+            await api.deleteBoardGroup(boardId, gn.data.groupId);
+            removedGroupIds.add(gn.data.groupId);
+          } catch (e) {
+            failedCount++;
+            report(e, `已複製分組框「${gn.data.label || "視覺分組"}」到目標白板，但從目前白板移除失敗`);
+          }
+        }
+      }
+
       if (oldToNewImageId.size > 0 && transferredCardIds.size > 0) {
         for (const il of imageLinks) {
           const mappedImgId = oldToNewImageId.get(il.image_id);
@@ -3370,13 +3579,21 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         }
       }
 
-      // 5. 若為「轉移」模式，同步更新目前白板的畫面狀態與計數
-      if (mode === "move" && (removedCardIds.size > 0 || removedLitIds.size > 0 || removedImgIds.size > 0)) {
+      if (
+        mode === "move" &&
+        (removedCardIds.size > 0 ||
+          removedLitIds.size > 0 ||
+          removedImgIds.size > 0 ||
+          removedNoteIds.size > 0 ||
+          removedGroupIds.size > 0)
+      ) {
         setNodes((ns) =>
           ns.filter((n) => {
             if (n.type === "card" && removedCardIds.has(n.id)) return false;
             if (n.type === "boardLiterature" && removedLitIds.has(n.data.litId)) return false;
             if (n.type === "boardImage" && removedImgIds.has(n.data.imageId)) return false;
+            if (n.type === "boardNote" && removedNoteIds.has(n.data.noteId)) return false;
+            if (n.type === "boardGroup" && removedGroupIds.has(n.data.groupId)) return false;
             return true;
           }),
         );
@@ -3392,6 +3609,15 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           setImageLinks((ls) => ls.filter((l) => !removedImgIds.has(l.image_id) && !removedCardIds.has(l.card_id)));
           removedImgIds.forEach((id) => saved.current.delete(`img:${id}`));
         }
+        if (removedNoteIds.size > 0) {
+          removedNoteIds.forEach((id) => saved.current.delete(`note:${id}`));
+          if (selectedRef.current && selectedRef.current.startsWith("note:") && removedNoteIds.has(selectedRef.current.slice(5))) {
+            onSelectCard(null);
+          }
+        }
+        if (removedGroupIds.size > 0) {
+          removedGroupIds.forEach((id) => saved.current.delete(`group:${id}`));
+        }
       }
 
       const actionLabel = mode === "move" ? "轉移" : "複製";
@@ -3399,6 +3625,8 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       if (addedCards > 0) parts.push(`${addedCards} 張卡片`);
       if (addedLits > 0) parts.push(`${addedLits} 份文獻`);
       if (addedImgs > 0) parts.push(`${addedImgs} 張圖片`);
+      if (addedNotes > 0) parts.push(`${addedNotes} 則靈感`);
+      if (addedGroups > 0) parts.push(`${addedGroups} 個分組框`);
       const skipParts: string[] = [];
       if (existedCards > 0) skipParts.push(`${existedCards} 張卡片已存在`);
       if (existedLits > 0) skipParts.push(`${existedLits} 份文獻已存在`);
@@ -3426,7 +3654,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         props.onSelectBoard?.(targetBoardId);
       }
     },
-    [boardId, imageLinks, info, onCountChanged, props, report],
+    [boardId, imageLinks, info, onCountChanged, onSelectCard, props, report, savedGroupRects],
   );
 
   // 取消選取（少於 2 張）視為排版使用完畢：快照只對排版當下那批卡片有效，留著會讓之後的復原蓋掉新位置
@@ -4266,14 +4494,20 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         )}
 
       {/* active=false（中央編輯、其他視圖）時 Board 仍掛載且保留選取，面板必須跟著隱藏，否則會浮在編輯器上擋住畫面 */}
-      {active && boardId && selectedTransferCount >= 2 && (
-        <div className="board-multi-toolbar" role="toolbar" aria-label="多選批次與自動排列工具列">
+      {active && boardId && (selectedTransferCount >= 2 || selectedGroups.length >= 1) && (
+        <div
+          className="board-multi-toolbar"
+          role="toolbar"
+          aria-label="多選批次與自動排列工具列"
+        >
           <span className="multi-count">
             已選{" "}
             {[
               selectedCards.length > 0 ? `${selectedCards.length} 張卡片` : "",
               selectedLiteratures.length > 0 ? `${selectedLiteratures.length} 份文獻` : "",
               selectedImages.length > 0 ? `${selectedImages.length} 張圖片` : "",
+              selectedNotes.length > 0 ? `${selectedNotes.length} 則靈感` : "",
+              selectedGroups.length > 0 ? `${selectedGroups.length} 個分組框` : "",
             ]
               .filter(Boolean)
               .join("、")}
@@ -4807,14 +5041,15 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           canSwitchBoard={Boolean(props.onSelectBoard)}
           cardCount={selectedCards.length}
           currentBoardId={boardId}
+          groupCount={relatedGroups.length}
           imgCount={selectedImages.length}
           initialBoards={props.boards}
           litCount={selectedLiteratures.length}
-          // 原因:JSX 屬性的 {} 不可被加上引號,否則會變成字串並打亂後續括號;此處改為標準多行寫法。
+          noteCount={selectedNotes.length}
           onClose={() => setShowTransferModal(false)}
-          onConfirm={async (target, mode, switchAfter) => {
+          onConfirm={async (target, mode, switchAfter, includeGroups) => {
             setShowTransferModal(false);
-            await executeBatchTransfer(target, mode, switchAfter);
+            await executeBatchTransfer(target, mode, switchAfter, includeGroups);
           }}
           report={report}
         />
@@ -4829,16 +5064,31 @@ function BatchTransferModal(props: {
   cardCount: number;
   litCount: number;
   imgCount: number;
+  noteCount: number;
+  groupCount: number;
   canSwitchBoard: boolean;
   onClose(): void;
   onConfirm(
     target: { type: "existing"; id: string; name: string } | { type: "new"; name: string },
     mode: "copy" | "move",
     switchAfter: boolean,
+    includeGroups: boolean,
   ): Promise<void>;
   report(e: unknown, prefix?: string): void;
 }) {
-  const { currentBoardId, initialBoards, cardCount, litCount, imgCount, canSwitchBoard, onClose, onConfirm, report } = props;
+  const {
+    currentBoardId,
+    initialBoards,
+    cardCount,
+    litCount,
+    imgCount,
+    noteCount,
+    groupCount,
+    canSwitchBoard,
+    onClose,
+    onConfirm,
+    report,
+  } = props;
   const [boards, setBoards] = useState<BoardSummary[]>(() => initialBoards ?? []);
   const [loading, setLoading] = useState<boolean>(!initialBoards);
   const [targetType, setTargetType] = useState<"existing" | "new">("existing");
@@ -4846,6 +5096,7 @@ function BatchTransferModal(props: {
   const [newBoardName, setNewBoardName] = useState<string>("");
   const [mode, setMode] = useState<"copy" | "move">("copy");
   const [switchAfter, setSwitchAfter] = useState<boolean>(false);
+  const [includeGroups, setIncludeGroups] = useState<boolean>(groupCount > 0);
   const [submitting, setSubmitting] = useState(false);
 
   const availableBoards = useMemo(
@@ -4883,13 +5134,15 @@ function BatchTransferModal(props: {
     }
   }, [availableBoards, loading, targetId]);
 
-  const summaryText = [
-    cardCount > 0 ? `${cardCount} 張卡片` : "",
-    litCount > 0 ? `${litCount} 份文獻` : "",
-    imgCount > 0 ? `${imgCount} 張圖片` : "",
-  ]
-    .filter(Boolean)
-    .join("、");
+  const summaryText =
+    [
+      cardCount > 0 ? `${cardCount} 張卡片` : "",
+      litCount > 0 ? `${litCount} 份文獻` : "",
+      imgCount > 0 ? `${imgCount} 張圖片` : "",
+      noteCount > 0 ? `${noteCount} 則靈感` : "",
+    ]
+      .filter(Boolean)
+      .join("、") || (groupCount > 0 ? `${groupCount} 個分組框` : "");
 
   const selectedBoard = availableBoards.find((b) => b.id === targetId);
   const canSubmit =
@@ -4901,9 +5154,14 @@ function BatchTransferModal(props: {
     setSubmitting(true);
     try {
       if (targetType === "new") {
-        await onConfirm({ type: "new", name: newBoardName.trim() }, mode, switchAfter);
+        await onConfirm({ type: "new", name: newBoardName.trim() }, mode, switchAfter, includeGroups);
       } else if (selectedBoard) {
-        await onConfirm({ type: "existing", id: selectedBoard.id, name: selectedBoard.name }, mode, switchAfter);
+        await onConfirm(
+          { type: "existing", id: selectedBoard.id, name: selectedBoard.name },
+          mode,
+          switchAfter,
+          includeGroups,
+        );
       }
     } finally {
       setSubmitting(false);
@@ -5013,6 +5271,27 @@ function BatchTransferModal(props: {
             </label>
           </div>
         </div>
+
+        {groupCount > 0 && (
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              marginTop: 12,
+              fontSize: 12,
+              cursor: "pointer",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={includeGroups}
+              onChange={(e) => setIncludeGroups(e.target.checked)}
+              disabled={submitting}
+            />
+            <span>一併{mode === "move" ? "轉移" : "複製"}所選卡片所屬的 {groupCount} 個分組框</span>
+          </label>
+        )}
 
         {canSwitchBoard && (
           <label

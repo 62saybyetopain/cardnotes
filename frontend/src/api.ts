@@ -234,8 +234,8 @@ export const httpApi = {
   listArchivedQuestions: () => request<{ questions: ArchivedQuestion[] }>("GET", "/questions/archived"),
   boardQuestionPage: (id: string) => request<QuestionPage>("GET", `/boards/${id}/question-page`),
   // 移動問題白板（連同子孫）到另一塊白板底下；已在目標底下回 moved:false。僅電腦端，httpDriver.ts 要同步，否則 Proxy 回 501
-  moveBoardQuestion: (board_id: string, new_parent_board_id: string) =>
-    request<{ moved: boolean; board_id: string; parent_board_id: string; x: number; y: number }>(
+  moveBoardQuestion: (board_id: string, new_parent_board_id: string | null) =>
+    request<{ moved: boolean; board_id: string; parent_board_id: string | null; x: number | null; y: number | null }>(
       "POST",
       `/boards/${board_id}/question/move`,
       { new_parent_board_id },

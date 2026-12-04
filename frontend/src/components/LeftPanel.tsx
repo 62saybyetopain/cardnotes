@@ -242,6 +242,8 @@ export function LeftPanel(p: Props) {
   const [recentCards, setRecentCards] = useState<CardSummary[]>([]);
   const [deletingBoardId, setDeletingBoardId] = useState<string | null>(null);
   const [archived, setArchived] = useState<ArchivedQuestion[]>([]);
+  const [dragBoardId, setDragBoardId] = useState<string | null>(null);
+  const [dropBoardId, setDropBoardId] = useState<string | null>(null);
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const isDexie = getPreferredDriverType() === "dexie";
 
@@ -638,24 +640,78 @@ export function LeftPanel(p: Props) {
             onDelete={deleteBoard}
           />
         )}
-        {!isDexie && <ul className="plain">
-          {/* 只列一般白板；問題白板從母白板進入，不在這裡平鋪 */}
-          {p.boards.filter((b) => !b.question).map((b) => (
-            <li key={b.id} className={`row${b.id === p.boardId ? " on" : ""}`}>
-              <button className="label" onClick={() => p.onSelectBoard(b.id)}>
-                {b.name} <span className="count">{b.card_count}</span>
-              </button>
-              <span className="actions">
-                <button onClick={() => void renameBoard(b)} aria-label={`重新命名 ${b.name}`}>
-                  <Icon name="pencil" size={12} />
-                </button>
-                <button onClick={() => void deleteBoard(b)} aria-label={`刪除白板 ${b.name}`}>
-                  <Icon name="x" size={12} />
-                </button>
-              </span>
-            </li>
-          ))}
-        </ul>}
+        {!isDexie && (
+          <ul className="plain">
+            {/* 只列一般白板；問題白板從母白板進入，不在這裡平鋪 */}
+            {p.boards
+              .filter((b) => !b.question)
+              .map((b) => (
+                <li
+                  key={b.id}
+                  className={`row${b.id === p.boardId ? " on" : ""}`}
+                  draggable={true}
+                  style={
+                    dropBoardId === b.id
+                      ? { outline: "2px dashed var(--accent, #60a5fa)", outlineOffset: -2 }
+                      : dragBoardId === b.id
+                        ? { opacity: 0.45 }
+                        : undefined
+                  }
+                  onDragStart={(e) => {
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("application/x-cardboard-board-id", b.id);
+                    setDragBoardId(b.id);
+                  }}
+                  onDragEnd={() => {
+                    setDragBoardId(null);
+                    setDropBoardId(null);
+                  }}
+                  onDragOver={(e) => {
+                    if (!dragBoardId || dragBoardId === b.id) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dropBoardId !== b.id) setDropBoardId(b.id);
+                  }}
+                  onDragLeave={() => {
+                    if (dropBoardId === b.id) setDropBoardId(null);
+                  }}
+                  onDrop={(e) => {
+                    const srcId = dragBoardId || e.dataTransfer.getData("application/x-cardboard-board-id");
+                    setDragBoardId(null);
+                    setDropBoardId(null);
+                    if (!srcId || srcId === b.id) return;
+                    e.preventDefault();
+                    void run(async () => {
+                      await api.moveBoardQuestion(srcId, b.id);
+                      p.onBoardsChanged();
+                    }, "加入白板失敗");
+                  }}
+                >
+                  <button
+                    className="label"
+                    onClick={() => p.onSelectBoard(b.id)}
+                    title="點擊開啟；拖曳到其他白板上可加入為其子白板"
+                  >
+                    {b.name} <span className="count">{b.card_count}</span>
+                  </button>
+                  <span className="actions">
+                    <button
+                      onClick={() => void renameBoard(b)}
+                      aria-label={`重新命名 ${b.name}`}
+                    >
+                      <Icon name="pencil" size={12}/>
+                    </button>
+                    <button
+                      onClick={() => void deleteBoard(b)}
+                      aria-label={`刪除白板 ${b.name}`}
+                    >
+                      <Icon name="x" size={12}/>
+                    </button>
+                  </span>
+                </li>
+              ))}
+          </ul>
+        )}
       </section>
 
       {archived.length > 0 && (
