@@ -28,3 +28,6 @@ Thumbs.db
 .idea/
 .env
 *.local
+cardboard_backups/
+cardboard-pc-backup*.json
+*.bak
