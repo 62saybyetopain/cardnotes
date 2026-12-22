@@ -1,7 +1,19 @@
 import type {
+  ActivityDueRemindersResponse,
   ActivityFlashbackResponse,
+  ActivityPlan,
+  ActivityPlanResetResponse,
+  ActivityPlansResponse,
   ActivityRequestContext,
+  ActivityResetAllResponse,
+  ActivityRoutine,
   ActivitySummaryResponse,
+  ActivityTask,
+  ActivityTasksResponse,
+  PlanHorizon,
+  PlanStatus,
+  TaskCadence,
+  TaskStatus,
   BoardCard,
   BoardData,
   BoardGroup,
@@ -56,6 +68,11 @@ import type {
   TagResolveResponse,
   TagsResponse,
 } from "./types";
+import type {
+  AnatomyPinUpsertWire,
+  AnatomyPinWire,
+  AnatomyPinsImportResult,
+} from "./features/anatomy/anatomyTypes";
 
 export class ApiError extends Error {
   code: string;
@@ -114,11 +131,61 @@ const qs = (params: Record<string, string | number | boolean | undefined | null>
 };
 
 export const httpApi = {
-  // activity（行動軌跡與統計：僅電腦端 SQLite）
+  // activity（行動軌跡、計畫與任務：僅電腦端 SQLite）
   getActivitySummary: (p?: { days?: number; include_code_sync?: boolean }) =>
     request<ActivitySummaryResponse>("GET", `/activity/summary${qs(p ?? {})}`),
   getActivityFlashback: (limit?: number) =>
     request<ActivityFlashbackResponse>("GET", `/activity/flashback${qs({ limit })}`),
+  listActivityPlans: () => request<ActivityPlansResponse>("GET", "/activity/plans"),
+  createActivityPlan: (body: { title: string; horizon?: PlanHorizon; target_day?: string }) =>
+    request<ActivityPlan>("POST", "/activity/plans", body),
+  patchActivityPlan: (
+    id: string,
+    patch: { title?: string; horizon?: PlanHorizon; target_day?: string; status?: PlanStatus },
+  ) => request<ActivityPlan>("PATCH", `/activity/plans/${id}`, patch),
+  resetActivityPlan: (
+    id: string,
+    body?: { title?: string; horizon?: PlanHorizon; target_day?: string; carry_over_todos?: boolean },
+  ) => request<ActivityPlanResetResponse>("POST", `/activity/plans/${id}/reset`, body ?? {}),
+  resetAllActivityPlans: () => request<ActivityResetAllResponse>("POST", "/activity/plans/reset-all"),
+  deleteActivityPlan: (id: string) => request<{ deleted: boolean }>("DELETE", `/activity/plans/${id}`),
+  listActivityTasks: (p?: { day?: string; include_dropped?: boolean }) =>
+    request<ActivityTasksResponse>("GET", `/activity/tasks${qs(p ?? {})}`),
+  createActivityTask: (body: {
+    title: string;
+    cadence?: TaskCadence;
+    period_key: string;
+    plan_id?: string | null;
+    remind_at?: string | null;
+  }) => request<ActivityTask>("POST", "/activity/tasks", body),
+  patchActivityTask: (
+    id: string,
+    patch: {
+      title?: string;
+      plan_id?: string | null;
+      period_key?: string;
+      status?: TaskStatus;
+      remind_at?: string | null;
+      remind_acked?: boolean;
+    },
+  ) => request<ActivityTask>("PATCH", `/activity/tasks/${id}`, patch),
+  deleteActivityTask: (id: string) => request<{ deleted: boolean }>("DELETE", `/activity/tasks/${id}`),
+  createActivityRoutine: (body: { plan_id: string; title: string; remind_time?: string | null }) =>
+    request<ActivityRoutine>("POST", "/activity/routines", body),
+  patchActivityRoutine: (
+    id: string,
+    patch: {
+      title?: string;
+      archived?: boolean;
+      remind_time?: string | null;
+      remind_acked_day?: string | null;
+      remind_snooze_until?: string | null;
+    },
+  ) => request<ActivityRoutine>("PATCH", `/activity/routines/${id}`, patch),
+  toggleActivityRoutine: (id: string, body: { day: string; done: boolean }) =>
+    request<ActivityRoutine>("POST", `/activity/routines/${id}/toggle`, body),
+  deleteActivityRoutine: (id: string) => request<{ deleted: boolean }>("DELETE", `/activity/routines/${id}`),
+  listDueActivityReminders: () => request<ActivityDueRemindersResponse>("GET", "/activity/reminders/due"),
 
   // cards
   createCard: (tag_ids: string[] = [], activity?: ActivityRequestContext) =>
@@ -346,6 +413,7 @@ export const httpApi = {
       image_links_pruned: number;
       relation_patterns_pruned: number; // 對齊 cards.py::sync_overwrite：保留本機句型時被捨棄的筆數
       mind_nodes_pruned: number;
+      anatomy_pin_cards_pruned: number;
     }>(
       "POST",
       "/sync/overwrite",
@@ -366,6 +434,7 @@ export const httpApi = {
     initial_path?: string | null;
     default_name?: string;
   }) => request<{ cancelled: boolean; path: string | null }>("POST", "/system/pick-file", body),
+  shutdownServer: () => request<{ shutting_down: boolean }>("POST", "/system/shutdown"),
   // relations
   listRelationPatterns: () => request<{ patterns: RelationPattern[] }>("GET", "/relation-patterns"),
   createRelationPattern: (body: RelationPatternCreate) =>
@@ -491,6 +560,14 @@ export const httpApi = {
     node_id: string,
     children?: MindNodeChildrenMode,
   ) => request<MindMapData>("DELETE", `/boards/${board_id}/mindmap/nodes/${node_id}${qs({ children })}`),
+  // 3D 解剖標記點（僅電腦端 SQLite；新增方法時 driver.ts／httpDriver.ts／indexedDbDriver.ts 要同步，否則 Proxy 回 501）
+  listAnatomyPins: () => request<{ items: AnatomyPinWire[] }>("GET", "/anatomy/pins"),
+  upsertAnatomyPin: (id: string, body: AnatomyPinUpsertWire) =>
+    request<AnatomyPinWire>("PUT", `/anatomy/pins/${encodeURIComponent(id)}`, body),
+  deleteAnatomyPin: (id: string) =>
+    request<{ deleted: boolean }>("DELETE", `/anatomy/pins/${encodeURIComponent(id)}`),
+  importAnatomyPins: (pins: readonly AnatomyPinWire[]) =>
+    request<AnatomyPinsImportResult>("POST", "/anatomy/pins/import", { pins }),
 };
 
 import { getStorageDriver } from "./lib/storage";

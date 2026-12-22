@@ -1,6 +1,7 @@
 // @depends-on ../lib/markdown.ts (BULLET_STYLE_OPTIONS, HIGHLIGHT_COLOR_OPTIONS, ORDERED_STYLE_OPTIONS, applyHighlight, applyInlineWrap, applyLineType, detectAtTrigger, detectLineType, detectListStyleAtCursor, formatCardRef, handleListEnter, indentListLines, transformPasteContent)
 // @depends-on ./MentionPopup.tsx (MentionPopup)
 // @depends-on ./LiteratureLibrary.tsx, ./RightPanel.tsx::LiteratureEditorPane (save／allowMention／pasteTransform：文獻編輯用的選填 prop；未傳時行為與卡片完全相同。plainPaste 目前沒有呼叫端使用，確認沒有其他呼叫端後可刪。文獻以 asEditorCard 轉接成 CardDetail，Editor 只用到 id／title／body／updated_at／warnings)
+// @depends-on ./LiteratureLibrary.tsx, ./RightPanel.tsx::LiteratureEditorPane (extraSaveKey：外部來源欄位變更時更新此鍵，共用 Editor 的防抖自動儲存、樂觀鎖、beforeunload 與卸載沖刷)
 // @depends-on ./Markdown.tsx (Markdown；parseCollapsibleDoc 重寫了 fencedRanges／splitBodySegments 的章節切分規則，改這兩個函式要同步改那邊)
 // @depends-on ./Board.tsx (匯出 CodeReplaceModal、parseAiPatchPairs、findUniqueRange、locatePatchPair、formatLocateError、alignIndent、extractCodeBlocks、applyCodePatches、stripOuterFence、unwrapCodeFence、scanPairsPollutions、formatPollutionFinding、repairCodePollutions、BoardReplaceFileItem 供白板純代碼比對多檔案定位取代共用)
 // @depends-on ./LiveSegmentEditor.tsx (LiveSegmentEditor, SegmentHandle；內文編輯改用 CodeMirror，位移一律是 body 的全域字元位移)
@@ -47,6 +48,7 @@ interface Props {
   // pasteTransform 取代預設的 transformPasteContent（它只保留清單，其餘格式都會消失）；回傳 null＝交給瀏覽器原生純文字貼上
   // plainPaste=true 貼上一律走純文字（目前沒有呼叫端使用）
   save?(patch: { title: string; body: string }, expectedUpdatedAt: string): Promise<CardDetail>;
+  extraSaveKey?: string;
   allowMention?: boolean;
   plainPaste?: boolean;
   pasteTransform?(plainText: string, htmlText: string): string | null;
@@ -647,7 +649,7 @@ const LINE_TYPE_BUTTONS: readonly { type: LineType; label: string }[] = [
   { type: "h3", label: "標題 3" },
 ];
 
-export function Editor({ card, save, allowMention = true, plainPaste = false, pasteTransform = transformPasteContent, compact = false, initialSmartPaste, onClearInitialSmartPaste, initialFind, onClearInitialFind, onSaved, onReload, onLinkAdded, onOpenCard, onDirtyChange, onReturnToBoard, report }: Props) {
+export function Editor({ card, save, extraSaveKey, allowMention = true, plainPaste = false, pasteTransform = transformPasteContent, compact = false, initialSmartPaste, onClearInitialSmartPaste, initialFind, onClearInitialFind, onSaved, onReload, onLinkAdded, onOpenCard, onDirtyChange, onReturnToBoard, report }: Props) {
   const [title, setTitle] = useState(card.title);
   const [body, setBody] = useState(() => normalizeNewlines(card.body));
   const [cursorPos, setCursorPos] = useState(0);
@@ -758,13 +760,23 @@ export function Editor({ card, save, allowMention = true, plainPaste = false, pa
 
   const versionRef = useRef(card.updated_at);
   const latest = useRef({ title: card.title, body: normalizeNewlines(card.body) });
+  const extraKeyRef = useRef(extraSaveKey);
+  extraKeyRef.current = extraSaveKey;
+  const prevExtraKeyRef = useRef(extraSaveKey);
   const savingRef = useRef(false);
   const pendingRef = useRef(false);
+  const unmountedRef = useRef(false);
   const textRef = useRef<SegmentHandle | null>(null);
   const statusRef = useRef<Status>("saved");
   statusRef.current = status;
 
   const markDirty = () => setStatus((s) => (s === "conflict" ? s : "dirty"));
+
+  useEffect(() => {
+    if (prevExtraKeyRef.current === extraSaveKey) return;
+    prevExtraKeyRef.current = extraSaveKey;
+    markDirty();
+  }, [extraSaveKey]);
 
   const saveRef = useRef<(() => Promise<void>) | undefined>(undefined);
   saveRef.current = async () => {
@@ -775,16 +787,23 @@ export function Editor({ card, save, allowMention = true, plainPaste = false, pa
     savingRef.current = true;
     setStatus("saving");
     const snap = { ...latest.current };
+    const extraSnap = extraKeyRef.current;
     try {
       const updated = save ? await save(snap, versionRef.current) : await api.patchCard(card.id, snap, versionRef.current);
       versionRef.current = updated.updated_at;
       setWarnings(updated.warnings);
       onSaved(updated);
-      const unchanged = latest.current.title === snap.title && latest.current.body === snap.body;
+      const unchanged =
+        latest.current.title === snap.title &&
+        latest.current.body === snap.body &&
+        extraKeyRef.current === extraSnap;
       setStatus(unchanged ? "saved" : "dirty");
     } catch (e) {
-      if (e instanceof ApiError && e.code === "STALE_VERSION") setStatus("conflict");
-      else {
+      if (unmountedRef.current) {
+        report(e, "離開編輯時儲存失敗");
+      } else if (e instanceof ApiError && e.code === "STALE_VERSION") {
+        setStatus("conflict");
+      } else {
         setStatus("error");
         setErrorMsg(messageOf(e));
       }
@@ -802,13 +821,16 @@ export function Editor({ card, save, allowMention = true, plainPaste = false, pa
     if (status !== "dirty" || uploading > 0) return;
     const t = setTimeout(() => void saveRef.current?.(), 1000);
     return () => clearTimeout(t);
-  }, [title, body, status, uploading]);
+  }, [title, body, extraSaveKey, status, uploading]);
 
   // 元件卸載（例如在白板結束內嵌編輯或切換卡片）時，若仍有未儲存變更則立即沖刷存檔
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
-      if (statusRef.current === "dirty" && !savingRef.current) {
-        void saveRef.current?.();
+      unmountedRef.current = true;
+      if (statusRef.current === "dirty") {
+        if (savingRef.current) pendingRef.current = true;
+        else void saveRef.current?.();
       }
     };
   }, []);

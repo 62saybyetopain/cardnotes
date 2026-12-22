@@ -12,9 +12,14 @@
 // @depends-on ./components/LiteraturePicker.tsx (白板工具列的「加入文獻」：自己管理選單與清單的開關；選定後經 onPick 轉給 BoardHandle.addLiterature，新建後經 onCreated 交給 onLiteratureCreated)
 // @depends-on ./components/Board.tsx (BoardHandle.addLiterature 回傳 true＝文獻已在白板上、false＝沒放上；onLiteratureCreated 依此決定要不要開中央編輯，改回 void 會讓失敗時也開編輯器)
 // @depends-on ./components/LiteratureLibrary.tsx (LiteratureLibrary：只在 viewMode === "literature" 掛載；focusId 由卡片側經 LiteratureField 的 requestOpenLiterature 觸發，顯示後由 onFocusConsumed 清除；onEditInCenter 以 lit:<id> 呼叫 openCardInCenter，要求 CardEditorPane 能以 lit: 前綴載入文獻；literatureTick 由 onLiteratureChanged 遞增，不可改用 bump，否則 CardEditorPane 會在每次存檔後重載)
+// @depends-on ./components/RightPanel.tsx (onCenterLiteratureChanged 遞增 centerSaveTick 供右側面板重建最新文獻快照；onLiteratureRemovedFromBoard 移除畫布節點、清除選取並關閉中央編輯返回白板)
 // @depends-on ./components/LiteratureField.tsx (subscribeOpenLiterature：App 必須訂閱，否則卡片側「開啟文獻」會丟錯)
 // @depends-on ./lib/mediaSource.ts (subscribeMediaPrefetch：顯示 iPad／網頁端背景補圖進度與錯誤提示)
-import { useCallback, useEffect, useRef, useState } from "react";
+// @depends-on ./features/anatomy/AnatomyPage.tsx (LazyAnatomyPage：僅在 viewMode === "anatomy" 掛載並以 React.lazy 延遲載入 Three.js；整頁接管視窗，showLeft／showRight 皆排除 "anatomy"，並傳入 onBackToBoard、editorOpen、cardSyncTick)
+// @depends-on ./styles.css (.center-topbar[data-view="anatomy"] 隱藏規則與 .center-editor 的 z-index 需高於 .anatomy-view)
+// @depends-on ./components/LeftPanel.tsx (onOpenAnatomy／anatomyOpen：LeftPanel 沒收到 onOpenAnatomy 就不渲染 3D 入口；App 在獨立模式必須不傳，因為獨立模式的 viewMode 不可為 "anatomy"，否則會落入卡片冊分支且右欄被關)
+// @depends-on ./components/ActivityReminderModal.tsx (僅桌面端 !isStandalone 掛載於頂層，觸發全站待辦與每日維持預約彈窗)
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   cancelBackgroundMediaPrefetch,
   dismissMediaPrefetchStatus,
@@ -23,6 +28,7 @@ import {
   type MediaPrefetchState,
 } from "./lib/mediaSource";
 import { api } from "./api";
+import { ActivityReminderModal } from "./components/ActivityReminderModal";
 import { ActivityView } from "./components/ActivityView";
 import { Board, type BoardHandle } from "./components/Board";
 import { ConceptGraph } from "./components/ConceptGraph";
@@ -39,8 +45,10 @@ import { initDeviceEnvironment } from "./lib/device";
 import { useNotify } from "./notify";
 import type { BoardLink, BoardSummary, CardDetail, CardSummary, RelationType, Tag } from "./types";
 
+const LazyAnatomyPage = lazy(() => import("./features/anatomy/AnatomyPage"));
+
 const VIEW_KEY = "cardboard:view";
-type ViewMode = "board" | "graph" | "cards" | "daily" | "literature" | "mindmap" | "activity";
+type ViewMode = "board" | "graph" | "cards" | "daily" | "literature" | "mindmap" | "activity" | "anatomy";
 
 // 還原重新整理前的白板、視圖與篩選；欄位型別不符一律丟棄，退回預設
 function loadSavedView(): { boardId: string | null; viewMode: ViewMode; filter: Filter } {
@@ -56,9 +64,11 @@ function loadSavedView(): { boardId: string | null; viewMode: ViewMode; filter: 
       v.viewMode === "daily" ||
       v.viewMode === "literature" ||
       v.viewMode === "mindmap" ||
-      v.viewMode === "activity"
+      v.viewMode === "activity" ||
+      v.viewMode === "anatomy"
     )
       view.viewMode = v.viewMode;
+
     const f = v.filter;
     if (f && typeof f === "object") {
       if (typeof f.tagId === "string") view.filter.tagId = f.tagId;
@@ -89,7 +99,9 @@ export default function App() {
   const [literatureFocusId, setLiteratureFocusId] = useState<string | null>(null);
   const [literatureTick, setLiteratureTick] = useState(0);
   const [viewMode, setViewMode] = useState<ViewMode>(() =>
-    isStandalone && initialView.viewMode === "activity" ? "cards" : initialView.viewMode,
+    isStandalone && (initialView.viewMode === "activity" || initialView.viewMode === "anatomy")
+      ? "cards"
+      : initialView.viewMode,
   );
   const [filter, setFilter] = useState<Filter>(initialView.filter);
   const [tab, setTab] = useState<TabKey>("content");
@@ -347,25 +359,32 @@ export default function App() {
     [centerEditing],
   );
 
-  const openCardPreview = useCallback((id: string) => {
-    setPreviewCardId(id);
-    setRightOpen(true);
-    setTab("search");
+  const openCardInCenter = useCallback((id: string, options?: { smartPasteText?: string; findText?: string }) => {
+    setSelected(id);
+    setPendingSmartPaste(options?.smartPasteText ?? null);
+    setPendingFind(options?.findText ?? null);
+    setCenterEditing(true);
+    setTab("content");
   }, []);
+
+  const openCardPreview = useCallback(
+    (id: string) => {
+      if (viewMode === "anatomy") {
+        openCardInCenter(id);
+        return;
+      }
+      setPreviewCardId(id);
+      setRightOpen(true);
+      setTab("search");
+    },
+    [viewMode, openCardInCenter],
+  );
 
   // 概念圖譜的白板小視窗點卡片：在右側欄「內容」分頁開啟（不進中央編輯、不切換視圖）
   // @depends-on ./components/ConceptGraph.tsx (onPreviewCard)
   const showCardInContent = useCallback((id: string) => {
     setSelected(id);
     setRightOpen(true);
-    setTab("content");
-  }, []);
-
-  const openCardInCenter = useCallback((id: string, options?: { smartPasteText?: string; findText?: string }) => {
-    setSelected(id);
-    setPendingSmartPaste(options?.smartPasteText ?? null);
-    setPendingFind(options?.findText ?? null);
-    setCenterEditing(true);
     setTab("content");
   }, []);
 
@@ -495,6 +514,14 @@ export default function App() {
     setLiteratureTick((n) => n + 1);
   }, []);
 
+  const onCenterLiteratureChanged = useCallback(
+    (litId: string, patch: LiteraturePatch) => {
+      onLiteratureChanged(litId, patch);
+      setCenterSaveTick((n) => n + 1);
+    },
+    [onLiteratureChanged],
+  );
+
   const onLiteratureDeleted = useCallback(
     (litId: string) => {
       boardRef.current?.removeLiterature(litId);
@@ -506,6 +533,13 @@ export default function App() {
     },
     [selected],
   );
+
+  const onLiteratureRemovedFromBoard = useCallback((litId: string) => {
+    boardRef.current?.removeLiterature(litId);
+    setSelected((cur) => (cur === `lit:${litId}` ? null : cur));
+    setCenterEditing(false);
+    setViewMode("board");
+  }, []);
 
   // 白板上新增文獻：文獻已由 LiteraturePicker 建立，這裡放上白板後開中央編輯（與雙擊文獻節點同一條路）。
   // 放上失敗時不開編輯，並明講文獻已建立，避免使用者不知道文獻庫多了一份文獻
@@ -539,11 +573,13 @@ export default function App() {
 
   if (!booted) return <div className="boot">載入中…</div>;
 
-  // 日誌與行動軌跡視圖自帶完整版面，整頁接管中央與右欄
-  const showRight = rightOpen && viewMode !== "daily" && viewMode !== "activity";
+  // 日誌、行動軌跡與 3D 解剖視圖自帶完整版面，整頁接管中央與右欄
+  const showRight =
+    rightOpen && viewMode !== "daily" && viewMode !== "activity" && viewMode !== "anatomy";
+  const showLeft = leftOpen && viewMode !== "anatomy";
 
   // 左側收合時的展開／主題按鈕：桌面版放進頂欄（在版面流內），獨立模式沒有頂欄，仍浮在左上角
-  const collapsedBar = leftOpen ? null : (
+  const collapsedBar = leftOpen || viewMode === "anatomy" ? null : (
     <div className="left-collapsed-bar" role="toolbar" aria-label="左側面板控制">
       <button
         type="button"
@@ -617,9 +653,9 @@ export default function App() {
   return (
     <CardOpenProvider onOpenCard={openCardPreview}>
       <div
-        className={`app${leftOpen ? "" : " left-closed"}${showRight ? "" : " right-closed"}${isStandalone ? " standalone" : ""}`}
+        className={`app${showLeft ? "" : " left-closed"}${showRight ? "" : " right-closed"}${isStandalone ? " standalone" : ""}`}
         style={{
-          gridTemplateColumns: `${leftOpen ? "260px" : "0px"} 1fr${showRight ? ` ${rightWidth}px` : ""}`,
+          gridTemplateColumns: `${showLeft ? "260px" : "0px"} 1fr${showRight ? ` ${rightWidth}px` : ""}`,
         }}
       >
         <LeftPanel
@@ -657,6 +693,15 @@ export default function App() {
             setCenterEditing(false);
           }}
           mindmapOpen={viewMode === "mindmap"}
+          onOpenAnatomy={
+            isStandalone
+              ? undefined
+              : () => {
+                  setViewMode("anatomy");
+                  setCenterEditing(false);
+                }
+          }
+          anatomyOpen={viewMode === "anatomy"}
           onFilter={(f) => {
             setFilter(f);
             setViewMode("cards");
@@ -907,6 +952,18 @@ export default function App() {
                   report={report}
                 />
               )}
+              {viewMode === "anatomy" && (
+                <Suspense
+                  fallback={<div className="boot">載入 3D 解剖模組…</div>}
+                >
+                  <LazyAnatomyPage
+                    onBackToBoard={() => switchView("board")}
+                    onOpenCard={openCardInCenter}
+                    editorOpen={centerEditing}
+                    cardSyncTick={version + centerSaveTick}
+                  />
+                </Suspense>
+              )}
             </>
           ) : viewMode === "daily" ? (
             <DailyReview
@@ -953,7 +1010,7 @@ export default function App() {
                   onClick={closeCenterEditor}
                   title="返回（Esc）"
                 >
-                  ← 返回{viewMode === "daily" ? "今日總結" : viewMode === "activity" ? "行動軌跡" : isStandalone ? "卡片冊" : viewMode === "graph" ? "概念圖譜" : viewMode === "literature" ? "文獻庫" : "白板"}
+                  ← 返回{viewMode === "daily" ? "今日總結" : viewMode === "activity" ? "行動軌跡" : viewMode === "anatomy" ? "3D 解剖" : isStandalone ? "卡片冊" : viewMode === "graph" ? "概念圖譜" : viewMode === "literature" ? "文獻庫" : "白板"}
                 </button>
                 <span className="muted">
                   {selected.startsWith("note:")
@@ -961,7 +1018,7 @@ export default function App() {
                     : selected.startsWith("lit:")
                       ? "文獻編輯模式"
                       : "卡片編輯模式"}
-                  （按 Esc 返回{viewMode === "daily" ? "今日總結" : viewMode === "activity" ? "行動軌跡" : isStandalone ? "卡片冊" : viewMode === "literature" ? "文獻庫" : "白板"}）
+                  （按 Esc 返回{viewMode === "daily" ? "今日總結" : viewMode === "activity" ? "行動軌跡" : viewMode === "anatomy" ? "3D 解剖" : isStandalone ? "卡片冊" : viewMode === "literature" ? "文獻庫" : "白板"}）
                 </span>
                 {(isStandalone || viewMode === "cards") && viewMode !== "daily" && (
                   <button
@@ -992,7 +1049,8 @@ export default function App() {
                   onLinkAdded={onLinkAdded}
                   onSelectCard={openCardPreview}
                   onNoteChanged={onNoteChanged}
-                  onLiteratureChanged={onLiteratureChanged}
+                  onLiteratureChanged={onCenterLiteratureChanged}
+                  onLiteratureRemovedFromBoard={onLiteratureRemovedFromBoard}
                   onTagsChanged={onTagsChanged}
                   report={report}
                   info={info}
@@ -1033,6 +1091,7 @@ export default function App() {
             onLinkDeleted={onLinkDeleted}
             onNoteChanged={onNoteChanged}
             onLiteratureChanged={onLiteratureChanged}
+            onLiteratureRemovedFromBoard={onLiteratureRemovedFromBoard}
             onTagsChanged={onTagsChanged}
             onOpenBoard={(id) => {
               changeBoard(id);
@@ -1092,6 +1151,9 @@ export default function App() {
             </button>
           )}
         </div>
+      )}
+      {!isStandalone && (
+        <ActivityReminderModal onActivityChanged={bump} report={report}/>
       )}
     </CardOpenProvider>
   );

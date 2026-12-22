@@ -3228,13 +3228,14 @@ const nameHtml=n=>{
 };
 // 原因：分類順序以 S.subjs 為準；萬一有考卷的 subj 不在清單裡也要顯示出來，不能讓考卷從清單上消失。
 const subjNames=()=>[...new Set([...S.subjs,...S.papers.map(p=>p.subj||'').filter(Boolean)])];
+const LOCAL=location.protocol==='file:'||/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
 function paperRow(p){
   const w=p.questions.filter(q=>q.st==='x').length;
   // 原因：stage 預設是 1，所以每份沒碰過的考卷都顯示「作答中」；改成已按開始作答、或確實有作答（舊資料）且尚未交卷才顯示。
   const st=p.stage>1?'檢討中・錯 '+w:p.started?'作答中':'';
   // data-a="stop"：點下拉選單時不要觸發整列的「開啟考卷」。
   const sel='<select data-a="stop" data-f="psubj" data-id="'+p.id+'" title="移到分類" aria-label="移到分類">'+['',...subjNames()].map(s=>'<option value="'+esc(s)+'"'+((p.subj||'')===s?' selected':'')+'>'+esc(s||'未分類')+'</option>').join('')+'</select>';
-  return'<div class="row" data-a="open" data-id="'+p.id+'"><b>'+nameHtml(p.name)+'</b><span>'+p.questions.length+' 題'+(st?'・'+st:'')+'</span>'+sel+'<div class="ra"><button class="ghost" data-a="redo" data-id="'+p.id+'">再做一次</button><button class="ghost dng'+(S.delc===p.id?' cf':'')+'" data-a="del" data-id="'+p.id+'">'+(S.delc===p.id?'再按一次確認刪除':'刪除')+'</button></div></div>';
+  return'<div class="row" data-a="open" data-id="'+p.id+'"><b>'+nameHtml(p.name)+'</b><span>'+p.questions.length+' 題'+(st?'・'+st:'')+'</span>'+sel+'<div class="ra">'+(LOCAL?'<button class="ghost" data-a="ready" data-id="'+p.id+'" title="只在本機顯示的整理進度標記">'+(p.ready?'✓ 已編輯好':'☐ 未編輯好')+'</button>':'')+'<button class="ghost" data-a="redo" data-id="'+p.id+'">再做一次</button><button class="ghost dng'+(S.delc===p.id?' cf':'')+'" data-a="del" data-id="'+p.id+'">'+(S.delc===p.id?'再按一次確認刪除':'刪除')+'</button></div></div>';
 }
 function subjList(){
   return[...subjNames(),''].map(g=>{
@@ -3344,13 +3345,12 @@ function editPanel(p,q,i,k){
   (q.options.length?'':'<small>選項：這題沒有切出選項，按「＋新增選項」一次建立 A–D 四個</small>')+
   q.options.map(o=>'<small>選項 '+o.k+'</small><input data-f="eo:'+o.k+'" data-i="'+i+'" value="'+esc(o.v)+'">').join('')+
   '<div class="mk"><button class="ghost" data-a="addopt" data-i="'+i+'">＋新增選項</button>'+(q.options.length?'<button class="ghost" data-a="rmopt" data-i="'+i+'">✕ 移除最後一個選項（'+q.options[q.options.length-1].k+'）</button>':'')+'<button class="ghost" data-a="resplit" data-i="'+i+'">用題幹文字重新切選項</button></div>'+
-  (q.exp||[]).map((b,j)=>b.t==='text'?et('ex:'+j,b.v,'詳解文字'):'').join('')+'<div class="mk"><button class="ghost" data-a="addxtxt" data-i="'+i+'">＋補詳解文字</button></div><small>補詳解圖片（接在詳解最後）</small><input type="file" accept="image/*" multiple data-addximg data-i="'+i+'">'+
   (k?'<small>正解（字母）</small><input data-f="key" data-i="'+i+'" value="'+esc(q.key)+'">':'')+
   // 原因：MinerU 漏切的圖沒有位址可對，改成直接把截圖或相簿圖接在這一題後面（接在最後；選項整張被漏掉時，可截圖整個選項區）。
   '<small>補圖片（接在題目最後）</small><input type="file" accept="image/*" multiple data-addimg data-i="'+i+'">'+
   // 原因：MinerU 的表格區塊（t:'tbl'）帶 image_path 時 blk() 會畫成圖，但這裡只認 'img'，導致這類圖永遠沒有移除鈕。凡是 blk() 會畫出來的非文字區塊都要能移除。
   q.blocks.map((b,j)=>b.t==='img'||b.t==='tbl'?imgDel('rmimg',i,j,b,(b.t==='img'||U[b.id]?'題目圖片 ':'題目表格 ')+(j+1),p.source!=='compose'&&ps?'<button class="ghost" data-a="mvimgp" data-i="'+i+'" data-j="'+j+'">↗ 移到題組</button>':''):'').join('')+
-  (q.exp||[]).map((b,j)=>b.t==='img'||b.t==='tbl'?imgDel('rmximg',i,j,b,(b.t==='img'||U[b.id]?'詳解圖片 ':'詳解表格 ')+(j+1)):'').join('')+'</div>';
+  '</div>';
 }
 // 原因：datalist 依欄位目前文字過濾，填了「商業概論」就看不到其他科目，要改選得先刪字。改成輸入框（手打）旁加一顆下拉鈕，永遠列出科目樹的全部科目；兩者都走同一個 data-f="sub"，寫入路徑不變。占位項 disabled，不會被選成「清空科目」。
 const tagBox=(q,i)=>'<div class="tg"><div class="mk"><input class="grow" data-f="sub" data-i="'+i+'" value="'+esc(q.sub)+'" placeholder="科目（手動輸入，或點右邊選擇）">'+
@@ -3382,7 +3382,7 @@ const stMenu=(q,i)=>{
 };
 // 原因：詳解很長、算式又多，預設收起；展開時才畫內容並排版，平常不佔 KaTeX 的時間。展開狀態只記在記憶體（不存檔），render() 整頁重畫後仍維持。
 const EXPO=new Set();
-const LOCKED=new Set(['edit','em','emtool','srcjump','addq','addps','psrange','delps','mvimgp','addtxt','addxtxt','addopt','rmopt','resplit','rmimg','rmximg','rmpblk','pedit','addptxt','useorph','useorphx','useorphp','setkeyimg','rmkeyimg']);
+const LOCKED=new Set(['edit','em','empage','emtool','srcjump','addq','addps','psrange','delps','mvimgp','addtxt','addxtxt','addopt','rmopt','resplit','rmimg','rmximg','rmpblk','pedit','addptxt','useorph','useorphx','useorphp','setkeyimg','rmkeyimg']);
 // 原因：原檔缺詳解編號時，內容是依換頁位置推測歸給這題的；提醒放在展開的詳解裡，不放進自動檢查（那邊的提醒沒辦法解除，會一直掛著）。
 const expBody=q=>(q.expInf?'<p class="wr">⚠ 原檔沒有這題詳解的編號，以下是依圖片或換頁位置推測歸給這題的內容，請核對。</p>':'')+
   (q.expGap?'<p class="wr">⚠ 原檔缺少第 '+q.expGap.join('、')+' 題詳解的編號，又找不到可切開的位置，那幾題的詳解可能被併在這一題裡，請核對。</p>':'')+(q.expLead?'<p class="wr">⚠ 最上方是依位置歸給這一題的「題組詳解」（文章翻譯／圖表），原檔沒有它的題號，請核對。</p>':'')+blks(q.exp);
@@ -3425,7 +3425,7 @@ function rev(p,q,i){
   '<label class="tgl" title="重點題：可在錯題本或檢討頁篩選出來"><input type="checkbox" data-f="star" data-i="'+i+'"'+(q.star?' checked':'')+'>⭐ 重點</label>'+
   '<label class="tgl" title="猜對的題目，仍會算進弱點與組卷"><input type="checkbox" data-f="guess" data-i="'+i+'"'+(q.guess?' checked':'')+'>猜的</label>'+
   '<details class="more"><summary class="'+(!em&&S.edit===p.id+':'+i?'on':'')+'" aria-label="更多">⋯</summary><div class="more-menu">'+(em?'':eb(i))+sb(p,q,i)+stMenu(q,i)+
-  '<label class="ck"><input type="checkbox" data-f="skip" data-i="'+i+'"'+(S.skip&&S.skip[k]?' checked':'')+'>不匯出成卡片</label></div></details></div></div>'+expUI(p,q)+tagBox(q,i)+
+  '<label class="ck"><input type="checkbox" data-f="skip" data-i="'+i+'"'+(S.skip&&S.skip[k]?' checked':'')+'>不匯出成卡片</label></div></details></div></div>'+(em?'':expUI(p,q))+tagBox(q,i)+
   (showDirectly ? notesContent : '<details'+(hasAnyNotes?' open':'')+'><summary>＋加入學習／訂正筆記（選填）</summary>'+notesContent+'</details>')+
   cardBlock(p,q)+(em||S.edit===p.id+':'+i?editPanel(p,q,i,1):'')+'</article>';
 }
@@ -3453,23 +3453,40 @@ const nmUI=(p,rv)=>{
   }).join('');
 };
 const emOn=p=>!p.started&&S.em===p.id;
-const emBar=p=>'<div class="mk"><button class="'+(emOn(p)?'pri':'')+'" data-a="em">'+(emOn(p)?'✓ 完成編輯':'✎ 編輯考卷')+'</button></div>';
+const emPages=p=>'<button class="'+(S.emX===p.id?'':'on')+'" data-a="empage" data-v="q">考卷頁</button><button class="'+(S.emX===p.id?'on':'')+'" data-a="empage" data-v="x">詳解頁</button>';
+const emBar=p=>'<div class="mk"><button class="'+(emOn(p)?'pri':'')+'" data-a="em">'+(emOn(p)?'✓ 完成編輯':'✎ 編輯考卷')+'</button>'+(emOn(p)?emPages(p):'')+'</div>';
+function expPanel(p,q,i){
+  const et=(f,v,l)=>'<small>'+l+'</small><textarea data-f="'+f+'" data-i="'+i+'">'+esc(v)+'</textarea>';
+  return'<div class="ed">'+
+  (q.exp||[]).map((b,j)=>b.t==='text'?et('ex:'+j,b.v,'詳解文字'):'').join('')+
+  '<div class="mk"><button class="ghost" data-a="addxtxt" data-i="'+i+'">＋補詳解文字</button></div><small>補詳解圖片（接在詳解最後）</small><input type="file" accept="image/*" multiple data-addximg data-i="'+i+'">'+
+  (q.exp||[]).map((b,j)=>b.t==='img'||b.t==='tbl'?imgDel('rmximg',i,j,b,(b.t==='img'||U[b.id]?'詳解圖片 ':'詳解表格 ')+(j+1)):'').join('')+'</div>';
+}
+const vExpEdit=p=>'<p class="hint">詳解頁：先看排版後的詳解核對算式，下方才是可編輯的原文。</p>'+p.questions.map((q,i)=>
+  '<article id="q'+q.no+'"><p class="bk-cue"><b>'+q.no+'.</b> '+escm(stemCue(q.blocks))+'</p>'+
+  (q.exp&&q.exp.length?expBody(q):'<p class="miss">這題沒有詳解</p>')+expPanel(p,q,i)+'</article>').join('');
 const emToolUI=p=>{
+  if(p.started)return'';
+  if(!emOn(p))return'<div class="emtool"><button class="emtool-btn" data-a="em">✎ 編輯考卷</button></div>';
+  const xp=S.emX===p.id;
   const keySet=new Set(p.keyImgs||[]),ign=new Set(p.ignImgs||[]);
   const nOrph=orph(p).filter(id=>!keySet.has(id)&&!ign.has(id)).length;
   const cnt=(p.issues||[]).length+nOrph,open=!!S.emTool,oHtml=orphUI(p);
   const panel=!open?'':'<div class="emtool-panel">'+
     '<div class="emtool-hd"><b>編輯工具</b><div class="mk"><button class="pri" data-a="em">✓ 完成編輯</button><button class="ghost" data-a="emtool" aria-label="收合">✕</button></div></div>'+
-    (p.source!=='compose'?'<div class="emtool-sec"><div class="mk">新增第 <input class="num" type="number" min="1" value="'+(Math.max(0,...p.questions.map(q=>q.no))+1)+'"> 題 <button data-a="addq">＋新增題目</button></div>'+
+    (p.source!=='compose'&&!xp?'<div class="emtool-sec"><div class="mk">新增第 <input class="num" type="number" min="1" value="'+(Math.max(0,...p.questions.map(q=>q.no))+1)+'"> 題 <button data-a="addq">＋新增題目</button></div>'+
       '<div class="mk" style="margin-top:6px">新增題組：第 <input class="num" id="psf" type="number" min="1" placeholder="起"> ～ <input class="num" id="pst" type="number" min="1" placeholder="迄"> 題 <button data-a="addps">＋新增題組</button></div></div>':'')+
     '<div class="emtool-sec">'+iss(p)+'</div>'+
     (oHtml?'<div class="emtool-sec">'+oHtml+'</div>':'')+
   '</div>';
-  return'<div class="emtool">'+panel+'<button class="emtool-btn'+(open?' on':'')+'" data-a="emtool">🛠 編輯工具'+(cnt?' ('+cnt+')':'')+'</button></div>';
+  return'<div class="emtool">'+panel+
+    '<div style="display:flex;gap:6px;justify-content:flex-end"><button class="emtool-btn'+(xp?'':' on')+'" data-a="empage" data-v="q">考卷頁</button><button class="emtool-btn'+(xp?' on':'')+'" data-a="empage" data-v="x">詳解頁</button></div>'+
+    '<div style="display:flex;gap:6px;justify-content:flex-end"><button class="emtool-btn'+(open?' on':'')+'" data-a="emtool">🛠 編輯工具'+(cnt?' ('+cnt+')':'')+'</button><button class="emtool-btn" data-a="em">✓ 完成編輯</button></div></div>';
 };
 function vPaper(){
   const p=P(),qs=p.questions,L=LET(p),em=emOn(p);
   const h='<header><h2>'+nameHtml(p.name)+'</h2><button data-a="home">返回</button></header>'+stepper(p.stage)+(p.started?'':emBar(p));
+  if(em&&S.emX===p.id)return h+vExpEdit(p)+qnavUI(p)+emToolUI(p);
   if(p.stage===1)return h+'<p class="hint">正解已隱藏。按「開始作答」後會鎖定檢討、彙整與編輯，作答完按「交卷」解除並進入檢討。</p><div class="mk" style="margin:0 0 8px"><button class="pri" data-a="start"'+(p.started?' disabled':'')+'>開始作答</button><button class="pri" data-a="submit"'+(p.started?'':' disabled')+'>交卷</button>'+(p.started?'<small>作答中：檢討、彙整與編輯已鎖定</small>':'')+'</div>'+qs.map((q,i)=>{
     const ps=po(p,q),first=ps&&(!qs[i-1]||qs[i-1].pid!==q.pid);
     return(first?'<article class="ps"><small>題組：第 '+ps.from+'–'+ps.to+' 題</small>'+blks(ps.blocks)+(em?passagePanel(p,ps,i):'')+'</article>':'')+
@@ -3477,7 +3494,7 @@ function vPaper(){
     (q.options.length?q.options.map(o=>'<button class="opt '+(q.mine.includes(o.k)?'sel':'')+'" data-a="pick" data-i="'+i+'" data-k="'+o.k+'"><b>'+o.k+'</b><span style="flex:1;min-width:0">'+escm(o.v)+'</span></button>').join(''):
     '<div class="mk">'+L.map(k=>'<button class="opt lt '+(q.mine.includes(k)?'sel':'')+'" data-a="pick" data-i="'+i+'" data-k="'+k+'"><b>'+k+'</b></button>').join('')+'</div>')+
     (em?sb(p,q,i)+editPanel(p,q,i,0):'')+'</article>';
-  }).join('')+nmUI(p,0)+(p.started?'<button class="pri" data-a="submit">交卷</button>':'<button class="pri" data-a="st" data-n="2">對答案</button>')+qnavUI(p)+(em?emToolUI(p):'');
+  }).join('')+nmUI(p,0)+(p.started?'<button class="pri" data-a="submit">交卷</button>':'<button class="pri" data-a="st" data-n="2">對答案</button>')+qnavUI(p)+emToolUI(p);
   const c=s=>qs.filter(q=>q.st===s).length,fl=S.filt||'x',nx=c('x'),no=c('o'),nu=qs.filter(q=>!q.cons.length).length,ns=qs.filter(q=>q.star).length;
   const list=qs.map((q,i)=>[q,i]).filter(([q])=>fl==='all'||(fl==='x'?q.st==='x':fl==='o'?q.st==='o':fl==='star'?!!q.star:!q.cons.length));
   return h+keyImgUI(p)+dl('causes',CAUSES)+
@@ -3485,7 +3502,7 @@ function vPaper(){
   (qs.some(q=>!q.mine&&!q.st)?'<p class="wr">有 '+qs.filter(q=>!q.mine&&!q.st).length+' 題沒作答，不會計入統計；要算錯請手動改判為錯（在該題的 ⋯ 選單）。</p>':'')+
   '<p>對 '+no+'・錯 '+nx+'・未判 '+c('')+'</p><div class="mk">'+[['x','錯題 '+nx],['o','答對 '+no],['all','全部 '+qs.length],['u','未標概念 '+nu],['star','⭐ 重點 '+ns]].map(([v,t])=>'<button class="'+(fl===v?'on':'')+'" data-a="filt" data-v="'+v+'">'+t+'</button>').join('')+(qs.some(q=>S.cardMap[qidOf(p,q)])?'<button data-a="cardview">對照卡片軟體端</button>':'')+'</div>'+
   '<p class="hint">每一題都要標單元／概念（含答對的），彙整才算得出錯率。每題各自標記，不會連動到其他題。 <button class="ghost" data-a="cleartags">'+(S.delc==='t'+p.id?'再按一次確認清除（其他考卷的同一題也會一起清掉）':'清除本卷所有標籤（其他考卷的同一題也會一起清掉）')+'</button></p>'+
-  (list.length?list.map(([q,i])=>rev(p,q,i)).join(''):'<p class="empty">這個篩選下沒有題目。</p>')+nmUI(p,1)+'<button class="pri" data-a="st" data-n="3">前往彙整</button>'+qnavUI(p)+(em?emToolUI(p):'');
+  (list.length?list.map(([q,i])=>rev(p,q,i)).join(''):'<p class="empty">這個篩選下沒有題目。</p>')+nmUI(p,1)+'<button class="pri" data-a="st" data-n="3">前往彙整</button>'+qnavUI(p)+emToolUI(p);
 }
 
 function vSum(){
@@ -3795,6 +3812,7 @@ document.addEventListener('click',async e=>{
     save();render();scrollTo(0,y);return;
   }
   if(d.a==='theme'){setTheme(themeNow()==='light'?'dark':'light',true);render();scrollTo(0,y);return}
+  if(d.a==='ready'){const x=S.papers.find(z=>z.id===d.id);if(!x){msg('找不到這份考卷',true);return}x.ready=!x.ready;await save();render();scrollTo(0,y);return}
   if(d.a==='zoom'){const o=document.createElement('div');o.id='lb';o.dataset.a='unzoom';o.innerHTML='<img src="'+d.src+'" alt="">';document.body.appendChild(o);return}
   if(d.a==='unzoom'){t.remove();return}
   // 原因：作答中（已按開始作答、尚未交卷）不得進入檢討／彙整，也不得編輯；按鈕已隱藏或停用，這裡再擋一次，避免舊畫面或鍵盤操作繞過。
@@ -3909,13 +3927,14 @@ document.addEventListener('click',async e=>{
       S.pedit=null;S.delc=null;validate(p);break;
     }
     case'edit':{const k=p.id+':'+d.i;S.edit=S.edit===k?null:k;break}
-    case'em':S.em=S.em===p.id?null:p.id;S.edit=null;S.pedit=null;S.emTool=false;break;
+    case'em':S.em=S.em===p.id?null:p.id;S.emX=null;S.edit=null;S.pedit=null;S.emTool=false;break;
+    case'empage':S.emX=d.v==='x'?p.id:null;S.edit=null;S.pedit=null;break;
     case'srcjump':{
       const t=srcOf(p,q);
       if(!t){msg('找不到原卷（可能已被刪除）',true);return}
       const[x,y]=t;
       if(x.started){msg('原卷作答中，交卷後才能編輯',true);return}
-      S.cur=x.id;S.em=x.id;S.pedit=null;S.emTool=false;S.edit=x.id+':'+x.questions.indexOf(y);
+      S.cur=x.id;S.em=x.id;S.emX=null;S.pedit=null;S.emTool=false;S.edit=x.id+':'+x.questions.indexOf(y);
       if(x.stage===2)S.filt='all';
       await loadAssets(x);if(x.stage===2)loadCardView(x,true);
       render();const el=$('#q'+y.no);if(el)el.scrollIntoView({block:'start'});return;
@@ -3957,7 +3976,7 @@ document.addEventListener('click',async e=>{
       if(sp){nq.exp=JSON.parse(JSON.stringify(sp.exp));if(sp.inf)nq.expInf=true;if(sp.gap)nq.expGap=sp.gap;if(sp.lead)nq.expLead=true}
       let at=p.questions.findIndex(x=>x.no>n);if(at<0)at=p.questions.length;
       p.questions.splice(at,0,nq);p.graded=false;validate(p);
-      S.edit=p.id+':'+at;S.emTool=false;if(p.stage===2)S.filt='all';
+      S.edit=p.id+':'+at;S.emX=null;S.emTool=false;if(p.stage===2)S.filt='all';
       save();render();const el=$('#q'+n);if(el)el.scrollIntoView({block:'start'});return;
     }
     case'addtxt':[[p,q],...twins(p,q)].forEach(([x,y])=>{y.blocks.unshift({t:'text',v:''});validate(x)});break;

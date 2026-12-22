@@ -6,6 +6,21 @@ import type { StorageDriver } from "./driver";
 export class HttpDriver implements StorageDriver {
   getActivitySummary = httpApi.getActivitySummary;
   getActivityFlashback = httpApi.getActivityFlashback;
+  listActivityPlans = httpApi.listActivityPlans;
+  createActivityPlan = httpApi.createActivityPlan;
+  patchActivityPlan = httpApi.patchActivityPlan;
+  resetActivityPlan = httpApi.resetActivityPlan;
+  resetAllActivityPlans = httpApi.resetAllActivityPlans;
+  deleteActivityPlan = httpApi.deleteActivityPlan;
+  listActivityTasks = httpApi.listActivityTasks;
+  createActivityTask = httpApi.createActivityTask;
+  patchActivityTask = httpApi.patchActivityTask;
+  deleteActivityTask = httpApi.deleteActivityTask;
+  createActivityRoutine = httpApi.createActivityRoutine;
+  patchActivityRoutine = httpApi.patchActivityRoutine;
+  toggleActivityRoutine = httpApi.toggleActivityRoutine;
+  deleteActivityRoutine = httpApi.deleteActivityRoutine;
+  listDueActivityReminders = httpApi.listDueActivityReminders;
 
   createCard = httpApi.createCard;
   getCard = httpApi.getCard;
@@ -132,4 +147,9 @@ export class HttpDriver implements StorageDriver {
   patchMindNodesCollapsed = httpApi.patchMindNodesCollapsed;
   moveMindNode = httpApi.moveMindNode;
   deleteMindNode = httpApi.deleteMindNode;
+
+  listAnatomyPins = httpApi.listAnatomyPins;
+  upsertAnatomyPin = httpApi.upsertAnatomyPin;
+  deleteAnatomyPin = httpApi.deleteAnatomyPin;
+  importAnatomyPins = httpApi.importAnatomyPins;
 }

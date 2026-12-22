@@ -1,0 +1,684 @@
+{
+  "version": "1.0",
+  "source": "穴位字典：穴名、經絡、取穴描述只在此檔維護。reviewed:true 的 18 筆沿用穴位圖層（anatomyPinStore.ts）原有說明；reviewed:false 的 95 筆由 Claude 依 WHO 標準穴位定位（2008）與針灸學教材常見寫法撰寫，尚未經人工逐筆核對，請以教材為準；核對後改為 true，標註畫面即不再顯示待核對提示。寸為同身寸。",
+  "acupoints": {
+    "LU1": {
+      "name": "中府",
+      "meridian": "手太陰肺經",
+      "location": "胸部，橫平第 1 肋間隙，鎖骨下窩外側，前正中線旁開 6 寸。",
+      "reviewed": false
+    },
+    "LU2": {
+      "name": "雲門",
+      "meridian": "手太陰肺經",
+      "location": "胸部，鎖骨下窩凹陷中，肩胛骨喙突內緣，前正中線旁開 6 寸。",
+      "reviewed": false
+    },
+    "LU4": {
+      "name": "俠白",
+      "meridian": "手太陰肺經",
+      "location": "臂前區，腋前紋頭下 4 寸，肱二頭肌橈側緣處。",
+      "reviewed": false
+    },
+    "LU5": {
+      "name": "尺澤",
+      "meridian": "手太陰肺經",
+      "location": "肘橫紋中，肱二頭肌腱橈側凹陷處。",
+      "reviewed": true
+    },
+    "LU6": {
+      "name": "孔最",
+      "meridian": "手太陰肺經",
+      "location": "前臂前區，腕掌側遠端橫紋上 7 寸，尺澤與太淵連線上。",
+      "reviewed": false
+    },
+    "LU10": {
+      "name": "魚際",
+      "meridian": "手太陰肺經",
+      "location": "手外側，第 1 掌骨橈側中點的赤白肉際處。",
+      "reviewed": false
+    },
+    "LI4": {
+      "name": "合谷",
+      "meridian": "手陽明大腸經",
+      "location": "手背第 1、2 掌骨間，第 2 掌骨橈側中點處。",
+      "reviewed": true
+    },
+    "LI9": {
+      "name": "上廉",
+      "meridian": "手陽明大腸經",
+      "location": "前臂後區，肘橫紋下 3 寸，陽溪與曲池連線上。",
+      "reviewed": false
+    },
+    "LI10": {
+      "name": "手三里",
+      "meridian": "手陽明大腸經",
+      "location": "肘橫紋至腕橫紋 12 寸，陽溪與曲池連線上，肘橫紋下 2 寸。",
+      "reviewed": true
+    },
+    "LI11": {
+      "name": "曲池",
+      "meridian": "手陽明大腸經",
+      "location": "肘橫紋外側端，尺澤與肱骨外上髁連線中點。",
+      "reviewed": true
+    },
+    "LI12": {
+      "name": "肘髎",
+      "meridian": "手陽明大腸經",
+      "location": "肘區，肱骨外上髁上緣，髁上嵴的前緣。",
+      "reviewed": false
+    },
+    "LI15": {
+      "name": "肩髃",
+      "meridian": "手陽明大腸經",
+      "location": "肩峰前下方凹陷處（上臂外展時肩部前凹陷）。",
+      "reviewed": true
+    },
+    "LI17": {
+      "name": "天鼎",
+      "meridian": "手陽明大腸經",
+      "location": "頸部，橫平環狀軟骨，胸鎖乳突肌後緣。",
+      "reviewed": false
+    },
+    "LI18": {
+      "name": "扶突",
+      "meridian": "手陽明大腸經",
+      "location": "頸部，橫平喉結，胸鎖乳突肌前、後緣之間。",
+      "reviewed": false
+    },
+    "ST1": {
+      "name": "承泣",
+      "meridian": "足陽明胃經",
+      "location": "面部，眼球與眶下緣之間，瞳孔直下。",
+      "reviewed": false
+    },
+    "ST3": {
+      "name": "巨髎",
+      "meridian": "足陽明胃經",
+      "location": "面部，瞳孔直下，平鼻翼下緣，鼻唇溝外側。",
+      "reviewed": false
+    },
+    "ST5": {
+      "name": "大迎",
+      "meridian": "足陽明胃經",
+      "location": "面部，下頜角前方，咬肌附著部前緣的凹陷中，面動脈搏動處。",
+      "reviewed": false
+    },
+    "ST6": {
+      "name": "頰車",
+      "meridian": "足陽明胃經",
+      "location": "面部，下頜角前上方一橫指（中指），咬肌隆起處，放鬆時按之凹陷。",
+      "reviewed": false
+    },
+    "ST8": {
+      "name": "頭維",
+      "meridian": "足陽明胃經",
+      "location": "頭部，額角髮際直上 0.5 寸，頭正中線旁開 4.5 寸。",
+      "reviewed": false
+    },
+    "ST9": {
+      "name": "人迎",
+      "meridian": "足陽明胃經",
+      "location": "頸部，平喉結，胸鎖乳突肌前緣，頸總動脈搏動處。",
+      "reviewed": false
+    },
+    "ST11": {
+      "name": "氣舍",
+      "meridian": "足陽明胃經",
+      "location": "頸部，鎖骨上小窩，鎖骨胸骨端上緣，胸鎖乳突肌胸骨頭與鎖骨頭之間的凹陷中。",
+      "reviewed": false
+    },
+    "ST13": {
+      "name": "氣戶",
+      "meridian": "足陽明胃經",
+      "location": "胸部，鎖骨下緣，前正中線旁開 4 寸。",
+      "reviewed": false
+    },
+    "ST19": {
+      "name": "不容",
+      "meridian": "足陽明胃經",
+      "location": "上腹部，臍中上 6 寸，前正中線旁開 2 寸。",
+      "reviewed": false
+    },
+    "ST24": {
+      "name": "滑肉門",
+      "meridian": "足陽明胃經",
+      "location": "上腹部，臍中上 1 寸，前正中線旁開 2 寸。",
+      "reviewed": false
+    },
+    "ST31": {
+      "name": "髀關",
+      "meridian": "足陽明胃經",
+      "location": "股前區，髂前上棘與髕底外側端的連線上，股直肌近端、縫匠肌與闊筋膜張肌三者之間的凹陷中。",
+      "reviewed": false
+    },
+    "ST32": {
+      "name": "伏兔",
+      "meridian": "足陽明胃經",
+      "location": "股前區，髕底上 6 寸，髂前上棘與髕底外側端的連線上。",
+      "reviewed": false
+    },
+    "ST36": {
+      "name": "足三里",
+      "meridian": "足陽明胃經",
+      "location": "犢鼻至外踝尖 16 寸，犢鼻下 3 寸，脛骨前嵴外 1 橫指（中指）處。",
+      "reviewed": true
+    },
+    "ST37": {
+      "name": "上巨虛",
+      "meridian": "足陽明胃經",
+      "location": "小腿外側，犢鼻下 6 寸，犢鼻與解溪連線上。",
+      "reviewed": false
+    },
+    "ST40": {
+      "name": "豐隆",
+      "meridian": "足陽明胃經",
+      "location": "小腿外側，外踝尖上 8 寸，條口外側一橫指，脛骨前肌外緣。",
+      "reviewed": false
+    },
+    "ST43": {
+      "name": "陷谷",
+      "meridian": "足陽明胃經",
+      "location": "足背，第 2、3 跖骨間，第 2 跖趾關節近端凹陷中。",
+      "reviewed": false
+    },
+    "SP3": {
+      "name": "太白",
+      "meridian": "足太陰脾經",
+      "location": "跖區，第 1 跖趾關節近端赤白肉際凹陷中。",
+      "reviewed": false
+    },
+    "SP6": {
+      "name": "三陰交",
+      "meridian": "足太陰脾經",
+      "location": "內踝尖至陰陵泉 13 寸，內踝尖上 3 寸，脛骨內側面後緣。",
+      "reviewed": true
+    },
+    "SP11": {
+      "name": "箕門",
+      "meridian": "足太陰脾經",
+      "location": "股前區，髕底內側端與衝門連線上 1/3 與下 2/3 交點，長收肌與縫匠肌交角的動脈搏動處。",
+      "reviewed": false
+    },
+    "SP12": {
+      "name": "衝門",
+      "meridian": "足太陰脾經",
+      "location": "腹股溝區，恥骨聯合上緣中點旁開 3.5 寸，髂外動脈搏動處的外側。",
+      "reviewed": false
+    },
+    "SP14": {
+      "name": "腹結",
+      "meridian": "足太陰脾經",
+      "location": "下腹部，臍中下 1.3 寸，前正中線旁開 4 寸。",
+      "reviewed": false
+    },
+    "SP21": {
+      "name": "大包",
+      "meridian": "足太陰脾經",
+      "location": "胸外側區，第 6 肋間隙，腋中線上。",
+      "reviewed": false
+    },
+    "HT1": {
+      "name": "極泉",
+      "meridian": "手少陰心經",
+      "location": "腋區，腋窩中央，腋動脈搏動處。",
+      "reviewed": false
+    },
+    "HT2": {
+      "name": "青靈",
+      "meridian": "手少陰心經",
+      "location": "臂前區，肘橫紋上 3 寸，肱二頭肌的內側溝中。",
+      "reviewed": false
+    },
+    "HT4": {
+      "name": "靈道",
+      "meridian": "手少陰心經",
+      "location": "前臂前區，腕掌側遠端橫紋上 1.5 寸，尺側腕屈肌腱的橈側緣。",
+      "reviewed": false
+    },
+    "HT8": {
+      "name": "少府",
+      "meridian": "手少陰心經",
+      "location": "手掌，橫平第 5 掌指關節近端，第 4、5 掌骨之間。",
+      "reviewed": false
+    },
+    "SI4": {
+      "name": "腕骨",
+      "meridian": "手太陽小腸經",
+      "location": "腕區，第 5 掌骨底與三角骨之間的赤白肉際凹陷中。",
+      "reviewed": false
+    },
+    "SI7": {
+      "name": "支正",
+      "meridian": "手太陽小腸經",
+      "location": "前臂後內側，腕背側遠端橫紋上 5 寸，尺骨尺側與尺側腕屈肌之間。",
+      "reviewed": false
+    },
+    "SI11": {
+      "name": "天宗",
+      "meridian": "手太陽小腸經",
+      "location": "肩胛岡下窩中央凹陷處，約肩胛岡下緣與肩胛下角連線之上 1/3 交點（平 T4）。",
+      "reviewed": true
+    },
+    "SI15": {
+      "name": "肩中俞",
+      "meridian": "手太陽小腸經",
+      "location": "脊柱區，第 7 頸椎棘突下，後正中線旁開 2 寸。",
+      "reviewed": false
+    },
+    "SI16": {
+      "name": "天窗",
+      "meridian": "手太陽小腸經",
+      "location": "頸部，橫平喉結，胸鎖乳突肌的後緣。",
+      "reviewed": false
+    },
+    "BL1": {
+      "name": "睛明",
+      "meridian": "足太陽膀胱經",
+      "location": "面部，目內眥內上方，眶內側壁凹陷中。",
+      "reviewed": false
+    },
+    "BL2": {
+      "name": "攢竹",
+      "meridian": "足太陽膀胱經",
+      "location": "面部，眉頭凹陷中，額切跡處。",
+      "reviewed": false
+    },
+    "BL4": {
+      "name": "曲差",
+      "meridian": "足太陽膀胱經",
+      "location": "頭部，前髮際正中直上 0.5 寸，旁開 1.5 寸。",
+      "reviewed": false
+    },
+    "BL9": {
+      "name": "玉枕",
+      "meridian": "足太陽膀胱經",
+      "location": "頭部，橫平枕外隆凸上緣的凹陷中，後髮際正中直上 2.5 寸，旁開 1.3 寸。",
+      "reviewed": false
+    },
+    "BL14": {
+      "name": "厥陰俞",
+      "meridian": "足太陽膀胱經",
+      "location": "脊柱區，第 4 胸椎棘突下，後正中線旁開 1.5 寸。",
+      "reviewed": false
+    },
+    "BL22": {
+      "name": "三焦俞",
+      "meridian": "足太陽膀胱經",
+      "location": "脊柱區，第 1 腰椎棘突下，後正中線旁開 1.5 寸。",
+      "reviewed": false
+    },
+    "BL23": {
+      "name": "腎俞",
+      "meridian": "足太陽膀胱經",
+      "location": "第 2 腰椎棘突下旁開 1.5 寸（肩胛骨內緣至後正中線為 3 寸，取其中點）。",
+      "reviewed": true
+    },
+    "BL25": {
+      "name": "大腸俞",
+      "meridian": "足太陽膀胱經",
+      "location": "第 4 腰椎棘突下旁開 1.5 寸（約平兩側髂嵴最高點連線）。",
+      "reviewed": true
+    },
+    "BL26": {
+      "name": "關元俞",
+      "meridian": "足太陽膀胱經",
+      "location": "脊柱區，第 5 腰椎棘突下，後正中線旁開 1.5 寸。",
+      "reviewed": false
+    },
+    "BL30": {
+      "name": "白環俞",
+      "meridian": "足太陽膀胱經",
+      "location": "骶區，橫平第 4 骶後孔，骶正中嵴旁開 1.5 寸。",
+      "reviewed": false
+    },
+    "BL37": {
+      "name": "殷門",
+      "meridian": "足太陽膀胱經",
+      "location": "股後區，臀橫紋下 6 寸，股二頭肌與半腱肌之間。",
+      "reviewed": false
+    },
+    "BL40": {
+      "name": "委中",
+      "meridian": "足太陽膀胱經",
+      "location": "膕橫紋中點，股二頭肌腱與半腱肌肌腱之間。",
+      "reviewed": true
+    },
+    "BL42": {
+      "name": "魄戶",
+      "meridian": "足太陽膀胱經",
+      "location": "脊柱區，第 3 胸椎棘突下，後正中線旁開 3 寸。",
+      "reviewed": false
+    },
+    "BL46": {
+      "name": "膈關",
+      "meridian": "足太陽膀胱經",
+      "location": "脊柱區，第 7 胸椎棘突下，後正中線旁開 3 寸。",
+      "reviewed": false
+    },
+    "BL52": {
+      "name": "志室",
+      "meridian": "足太陽膀胱經",
+      "location": "腰區，第 2 腰椎棘突下，後正中線旁開 3 寸。",
+      "reviewed": false
+    },
+    "BL54": {
+      "name": "秩邊",
+      "meridian": "足太陽膀胱經",
+      "location": "骶區，橫平第 4 骶後孔，骶正中嵴旁開 3 寸。",
+      "reviewed": false
+    },
+    "BL57": {
+      "name": "承山",
+      "meridian": "足太陽膀胱經",
+      "location": "委中至崑崙 16 寸，小腿後面正中，腓腸肌兩肌腹下端人字紋頂端（約委中下 8 寸）。",
+      "reviewed": true
+    },
+    "BL58": {
+      "name": "飛揚",
+      "meridian": "足太陽膀胱經",
+      "location": "小腿後區，崑崙直上 7 寸，腓腸肌外下緣與跟腱移行處。",
+      "reviewed": false
+    },
+    "BL64": {
+      "name": "京骨",
+      "meridian": "足太陽膀胱經",
+      "location": "足外側，第 5 跖骨粗隆下方，赤白肉際處。",
+      "reviewed": false
+    },
+    "KI2": {
+      "name": "然谷",
+      "meridian": "足少陰腎經",
+      "location": "足內側，足舟骨粗隆下方，赤白肉際處。",
+      "reviewed": false
+    },
+    "KI9": {
+      "name": "築賓",
+      "meridian": "足少陰腎經",
+      "location": "小腿內側，太溪直上 5 寸，比目魚肌與跟腱之間。",
+      "reviewed": false
+    },
+    "PC2": {
+      "name": "天泉",
+      "meridian": "手厥陰心包經",
+      "location": "臂前區，腋前紋頭下 2 寸，肱二頭肌長、短頭之間。",
+      "reviewed": false
+    },
+    "PC3": {
+      "name": "曲澤",
+      "meridian": "手厥陰心包經",
+      "location": "肘前區，肘橫紋上，肱二頭肌腱的尺側緣凹陷中。",
+      "reviewed": false
+    },
+    "PC4": {
+      "name": "郄門",
+      "meridian": "手厥陰心包經",
+      "location": "前臂前區，腕掌側遠端橫紋上 5 寸，掌長肌腱與橈側腕屈肌腱之間。",
+      "reviewed": false
+    },
+    "PC6": {
+      "name": "內關",
+      "meridian": "手厥陰心包經",
+      "location": "肘橫紋至腕橫紋 12 寸，腕掌側橫紋上 2 寸，掌長肌腱與橈側屈腕肌腱之間。",
+      "reviewed": true
+    },
+    "PC8": {
+      "name": "勞宮",
+      "meridian": "手厥陰心包經",
+      "location": "掌區，橫平第 3 掌指關節近端，第 2、3 掌骨之間偏於第 3 掌骨。",
+      "reviewed": false
+    },
+    "TE3": {
+      "name": "中渚",
+      "meridian": "手少陽三焦經",
+      "location": "手背，第 4、5 掌骨間，第 4 掌指關節近端凹陷中。",
+      "reviewed": false
+    },
+    "TE8": {
+      "name": "三陽絡",
+      "meridian": "手少陽三焦經",
+      "location": "前臂後區，腕背側遠端橫紋上 4 寸，尺骨與橈骨間隙中點。",
+      "reviewed": false
+    },
+    "TE10": {
+      "name": "天井",
+      "meridian": "手少陽三焦經",
+      "location": "肘後區，肘尖上 1 寸凹陷中。",
+      "reviewed": false
+    },
+    "TE12": {
+      "name": "消濼",
+      "meridian": "手少陽三焦經",
+      "location": "臂後區，肘尖與肩峰角連線上，肘尖上 5 寸。",
+      "reviewed": false
+    },
+    "TE14": {
+      "name": "肩髎",
+      "meridian": "手少陽三焦經",
+      "location": "三角肌區，肩峰角與肱骨大結節兩骨間的凹陷中。",
+      "reviewed": false
+    },
+    "TE15": {
+      "name": "天髎",
+      "meridian": "手少陽三焦經",
+      "location": "肩胛區，肩胛骨上角骨際凹陷中。",
+      "reviewed": false
+    },
+    "TE16": {
+      "name": "天牖",
+      "meridian": "手少陽三焦經",
+      "location": "頸部，橫平下頜角，胸鎖乳突肌後緣的凹陷中。",
+      "reviewed": false
+    },
+    "TE21": {
+      "name": "耳門",
+      "meridian": "手少陽三焦經",
+      "location": "面部，耳屏上切跡與下頜骨髁突之間的凹陷中，張口取穴。",
+      "reviewed": false
+    },
+    "TE23": {
+      "name": "絲竹空",
+      "meridian": "手少陽三焦經",
+      "location": "面部，眉梢凹陷中。",
+      "reviewed": false
+    },
+    "GB1": {
+      "name": "瞳子髎",
+      "meridian": "足少陽膽經",
+      "location": "面部，目外眥外側 0.5 寸的凹陷中。",
+      "reviewed": false
+    },
+    "GB2": {
+      "name": "聽會",
+      "meridian": "足少陽膽經",
+      "location": "面部，耳屏間切跡與下頜骨髁突之間的凹陷中，張口取穴。",
+      "reviewed": false
+    },
+    "GB8": {
+      "name": "率谷",
+      "meridian": "足少陽膽經",
+      "location": "頭部，耳尖直上入髮際 1.5 寸。",
+      "reviewed": false
+    },
+    "GB12": {
+      "name": "完骨",
+      "meridian": "足少陽膽經",
+      "location": "頸部，耳後乳突的後下方凹陷中。",
+      "reviewed": false
+    },
+    "GB14": {
+      "name": "陽白",
+      "meridian": "足少陽膽經",
+      "location": "頭部，眉上 1 寸，瞳孔直上。",
+      "reviewed": false
+    },
+    "GB20": {
+      "name": "風池",
+      "meridian": "足少陽膽經",
+      "location": "枕骨下，胸鎖乳突肌與斜方肌上端之間凹陷處（平風府）。",
+      "reviewed": true
+    },
+    "GB21": {
+      "name": "肩井",
+      "meridian": "足少陽膽經",
+      "location": "大椎穴 (C7 棘突下) 與肩峰端連線中點。",
+      "reviewed": true
+    },
+    "GB25": {
+      "name": "京門",
+      "meridian": "足少陽膽經",
+      "location": "側腹部，第 12 肋骨游離端的下際。",
+      "reviewed": false
+    },
+    "GB27": {
+      "name": "五樞",
+      "meridian": "足少陽膽經",
+      "location": "下腹部，髂前上棘前方，橫平臍下 3 寸。",
+      "reviewed": false
+    },
+    "GB29": {
+      "name": "居髎",
+      "meridian": "足少陽膽經",
+      "location": "臀區，髂前上棘與股骨大轉子最凸點連線的中點處。",
+      "reviewed": false
+    },
+    "GB30": {
+      "name": "環跳",
+      "meridian": "足少陽膽經",
+      "location": "股骨大轉子最凸點與薦管裂孔連線之外 1/3 與內 2/3 交點。",
+      "reviewed": true
+    },
+    "GB31": {
+      "name": "風市",
+      "meridian": "足少陽膽經",
+      "location": "股部外側，膕橫紋上 7 寸，髂脛束後緣；簡易取法：直立垂手時中指尖處。",
+      "reviewed": false
+    },
+    "GB32": {
+      "name": "中瀆",
+      "meridian": "足少陽膽經",
+      "location": "股部外側，膕橫紋上 5 寸，股外側肌與股二頭肌之間。",
+      "reviewed": false
+    },
+    "GB34": {
+      "name": "陽陵泉",
+      "meridian": "足少陽膽經",
+      "location": "小腿外側，腓骨小頭前下方凹陷處。",
+      "reviewed": true
+    },
+    "GB35": {
+      "name": "陽交",
+      "meridian": "足少陽膽經",
+      "location": "小腿外側，外踝尖上 7 寸，腓骨後緣。",
+      "reviewed": false
+    },
+    "GB40": {
+      "name": "丘墟",
+      "meridian": "足少陽膽經",
+      "location": "踝區，外踝的前下方，趾長伸肌腱的外側凹陷中。",
+      "reviewed": false
+    },
+    "LR3": {
+      "name": "太衝",
+      "meridian": "足厥陰肝經",
+      "location": "足背第 1、2 蹠骨間，蹠骨底結合部前方凹陷處。",
+      "reviewed": true
+    },
+    "LR6": {
+      "name": "中都",
+      "meridian": "足厥陰肝經",
+      "location": "小腿內側，內踝尖上 7 寸，脛骨內側面的中央。",
+      "reviewed": false
+    },
+    "LR9": {
+      "name": "陰包",
+      "meridian": "足厥陰肝經",
+      "location": "股前區，髕底上 4 寸，股內側肌與縫匠肌之間。",
+      "reviewed": false
+    },
+    "LR10": {
+      "name": "足五里",
+      "meridian": "足厥陰肝經",
+      "location": "股前區，氣衝直下 3 寸，動脈搏動處。",
+      "reviewed": false
+    },
+    "LR11": {
+      "name": "陰廉",
+      "meridian": "足厥陰肝經",
+      "location": "股前區，氣衝直下 2 寸。",
+      "reviewed": false
+    },
+    "LR13": {
+      "name": "章門",
+      "meridian": "足厥陰肝經",
+      "location": "側腹部，第 11 肋游離端的下際。",
+      "reviewed": false
+    },
+    "LR14": {
+      "name": "期門",
+      "meridian": "足厥陰肝經",
+      "location": "胸部，第 6 肋間隙，前正中線旁開 4 寸。",
+      "reviewed": false
+    },
+    "CV3": {
+      "name": "中極",
+      "meridian": "任脈",
+      "location": "下腹部，臍中下 4 寸，前正中線上。",
+      "reviewed": false
+    },
+    "CV9": {
+      "name": "水分",
+      "meridian": "任脈",
+      "location": "上腹部，臍中上 1 寸，前正中線上。",
+      "reviewed": false
+    },
+    "CV16": {
+      "name": "中庭",
+      "meridian": "任脈",
+      "location": "胸部，胸劍結合中點處，前正中線上。",
+      "reviewed": false
+    },
+    "CV22": {
+      "name": "天突",
+      "meridian": "任脈",
+      "location": "頸前區，胸骨上窩中央，前正中線上。",
+      "reviewed": false
+    },
+    "CV23": {
+      "name": "廉泉",
+      "meridian": "任脈",
+      "location": "頸前區，喉結上方，舌骨上緣凹陷中，前正中線上。",
+      "reviewed": false
+    },
+    "GV2": {
+      "name": "腰俞",
+      "meridian": "督脈",
+      "location": "骶區，正對骶管裂孔，後正中線上。",
+      "reviewed": false
+    },
+    "GV4": {
+      "name": "命門",
+      "meridian": "督脈",
+      "location": "脊柱區，第 2 腰椎棘突下凹陷中，後正中線上。",
+      "reviewed": false
+    },
+    "GV12": {
+      "name": "身柱",
+      "meridian": "督脈",
+      "location": "脊柱區，第 3 胸椎棘突下凹陷中，後正中線上。",
+      "reviewed": false
+    },
+    "GV14": {
+      "name": "大椎",
+      "meridian": "督脈",
+      "location": "脊柱區，第 7 頸椎棘突下凹陷中，後正中線上。",
+      "reviewed": false
+    },
+    "GV16": {
+      "name": "風府",
+      "meridian": "督脈",
+      "location": "頸後區，枕外隆凸直下，兩側斜方肌之間的凹陷中。",
+      "reviewed": false
+    }
+  }
+}

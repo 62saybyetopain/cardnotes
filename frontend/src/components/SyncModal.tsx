@@ -680,6 +680,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
       if (res.relation_patterns_pruned) lost.push(`${res.relation_patterns_pruned} 個關係句型（其橋樑標籤已不在備份中）`);
       if (res.card_relations_pruned) lost.push(`${res.card_relations_pruned} 筆卡片關係句`);
       if (res.mind_nodes_pruned) lost.push(`${res.mind_nodes_pruned} 個心智圖節點`);
+      if (res.anatomy_pin_cards_pruned) lost.push(`${res.anatomy_pin_cards_pruned} 筆 3D 解剖點位卡片綁定`);
       if (lost.length > 0) {
         report(new Error(`備份檔沒有這些資料的對應內容，本機原有的已無法保留：${lost.join("、")}`), "還原完成但有資料被捨棄");
       }

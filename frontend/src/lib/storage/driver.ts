@@ -1,8 +1,20 @@
 // @depends-on ../../types.ts
 import type {
+  ActivityDueRemindersResponse,
   ActivityFlashbackResponse,
+  ActivityPlan,
+  ActivityPlanResetResponse,
+  ActivityPlansResponse,
   ActivityRequestContext,
+  ActivityResetAllResponse,
+  ActivityRoutine,
   ActivitySummaryResponse,
+  ActivityTask,
+  ActivityTasksResponse,
+  PlanHorizon,
+  PlanStatus,
+  TaskCadence,
+  TaskStatus,
   BoardCard,
   BoardData,
   BoardGroup,
@@ -48,11 +60,62 @@ import type {
   TagResolveResponse,
   TagsResponse,
 } from "../../types";
+import type {
+  AnatomyPinUpsertWire,
+  AnatomyPinWire,
+  AnatomyPinsImportResult,
+} from "../../features/anatomy/anatomyTypes";
 
 export interface StorageDriver {
-  // 行動軌跡與統計（僅電腦端 SQLite；Dexie 端丟 UNSUPPORTED_ON_DEXIE）
+  // 行動軌跡、計畫與任務（僅電腦端 SQLite；Dexie 端丟 UNSUPPORTED_ON_DEXIE）
   getActivitySummary(p?: { days?: number; include_code_sync?: boolean }): Promise<ActivitySummaryResponse>;
   getActivityFlashback(limit?: number): Promise<ActivityFlashbackResponse>;
+  listActivityPlans(): Promise<ActivityPlansResponse>;
+  createActivityPlan(body: { title: string; horizon?: PlanHorizon; target_day?: string }): Promise<ActivityPlan>;
+  patchActivityPlan(
+    id: string,
+    patch: { title?: string; horizon?: PlanHorizon; target_day?: string; status?: PlanStatus },
+  ): Promise<ActivityPlan>;
+  resetActivityPlan(
+    id: string,
+    body?: { title?: string; horizon?: PlanHorizon; target_day?: string; carry_over_todos?: boolean },
+  ): Promise<ActivityPlanResetResponse>;
+  resetAllActivityPlans(): Promise<ActivityResetAllResponse>;
+  deleteActivityPlan(id: string): Promise<{ deleted: boolean }>;
+  listActivityTasks(p?: { day?: string; include_dropped?: boolean }): Promise<ActivityTasksResponse>;
+  createActivityTask(body: {
+    title: string;
+    cadence?: TaskCadence;
+    period_key: string;
+    plan_id?: string | null;
+    remind_at?: string | null;
+  }): Promise<ActivityTask>;
+  patchActivityTask(
+    id: string,
+    patch: {
+      title?: string;
+      plan_id?: string | null;
+      period_key?: string;
+      status?: TaskStatus;
+      remind_at?: string | null;
+      remind_acked?: boolean;
+    },
+  ): Promise<ActivityTask>;
+  deleteActivityTask(id: string): Promise<{ deleted: boolean }>;
+  createActivityRoutine(body: { plan_id: string; title: string; remind_time?: string | null }): Promise<ActivityRoutine>;
+  patchActivityRoutine(
+    id: string,
+    patch: {
+      title?: string;
+      archived?: boolean;
+      remind_time?: string | null;
+      remind_acked_day?: string | null;
+      remind_snooze_until?: string | null;
+    },
+  ): Promise<ActivityRoutine>;
+  toggleActivityRoutine(id: string, body: { day: string; done: boolean }): Promise<ActivityRoutine>;
+  deleteActivityRoutine(id: string): Promise<{ deleted: boolean }>;
+  listDueActivityReminders(): Promise<ActivityDueRemindersResponse>;
 
   // 卡片操作
   createCard(tag_ids?: string[], activity?: ActivityRequestContext): Promise<CardDetail>;
@@ -266,5 +329,11 @@ export interface StorageDriver {
     node_id: string,
     children?: MindNodeChildrenMode,
   ): Promise<MindMapData>;
+
+  // 3D 解剖標記點（僅電腦端 SQLite；Dexie 端丟 UNSUPPORTED_ON_DEXIE）
+  listAnatomyPins(): Promise<{ items: AnatomyPinWire[] }>;
+  upsertAnatomyPin(id: string, body: AnatomyPinUpsertWire): Promise<AnatomyPinWire>;
+  deleteAnatomyPin(id: string): Promise<{ deleted: boolean }>;
+  importAnatomyPins(pins: readonly AnatomyPinWire[]): Promise<AnatomyPinsImportResult>;
 }
 

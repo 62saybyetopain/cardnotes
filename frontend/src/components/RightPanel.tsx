@@ -3,6 +3,7 @@
 // @depends-on ../api.ts (patchCard 回傳值含 title/body/updated_at/sources；onSaved 合併進父層 card 快照時也要帶 sources，否則出處欄會被舊值蓋回)
 // @depends-on ./SourcesField.tsx (onSave 失敗時必須 throw，元件靠這個判斷是否已儲存)
 // @depends-on ../lib/pasteHtml.ts (LiteratureEditorPane 的貼上轉換：文獻貼上保留網頁格式；與 Library 內嵌編輯器必須用同一個，否則兩個入口貼出的結果不同)
+// @depends-on ./Editor.tsx, ../api.ts, ./App.tsx (LiteratureEditorPane 透過 extraSaveKey 共用自動儲存；以 api.getBoard 確認文獻在目前白板才顯示移除鈕，成功後呼叫 onLiteratureRemovedFromBoard)
 // @depends-on ./LiteratureField.tsx (卡片「引用文獻」區塊：獨立於卡片儲存、不經 patchCard，所以不受 editorDirty 限制；dexie 下整個不渲染)
 // @depends-on ./MentionPanel.tsx (loadCardTitles 在它的 effect 依賴陣列內，傳入的函式必須是穩定身分（模組層級或 useCallback）；行內箭頭會讓每次渲染都重抓全部卡片標題，且不會有任何錯誤)
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
@@ -475,6 +476,7 @@ interface Props {
   onOpenBoard(id: string): void;
   onNoteChanged?(noteId: string, patch: NotePatch): void;
   onLiteratureChanged?(litId: string, patch: LiteraturePatch): void;
+  onLiteratureRemovedFromBoard?(litId: string): void;
   report(e: unknown, prefix?: string): void;
   info(text: string): void;
 }
@@ -484,9 +486,10 @@ export function CardEditorPane(
   props: ComponentProps<typeof CardEditorPaneInner> & {
     onNoteChanged?(noteId: string, patch: NotePatch): void;
     onLiteratureChanged?(litId: string, patch: LiteraturePatch): void;
+    onLiteratureRemovedFromBoard?(litId: string): void;
   },
 ) {
-  const { onNoteChanged, onLiteratureChanged, ...rest } = props;
+  const { onNoteChanged, onLiteratureChanged, onLiteratureRemovedFromBoard, ...rest } = props;
   if (rest.cardId.startsWith("note:")) {
     return (
       <NoteEditorPane
@@ -504,7 +507,9 @@ export function CardEditorPane(
       <LiteratureEditorPane
         key={rest.cardId}
         litId={rest.cardId.slice("lit:".length)}
+        boardId={rest.boardId}
         onChanged={onLiteratureChanged}
+        onRemovedFromBoard={onLiteratureRemovedFromBoard}
         initialFind={rest.initialFind}
         onClearInitialFind={rest.onClearInitialFind}
         report={rest.report}
@@ -707,9 +712,11 @@ export function RightPanel(p: Props) {
         )}
         {activeTab === "content" && !centerEditing && selectedCardId?.startsWith("lit:") && (
           <LiteratureEditorPane
-            key={selectedCardId}
+            key={`${selectedCardId}:${centerSaveTick ?? 0}`}
             litId={selectedCardId.slice("lit:".length)}
+            boardId={boardId}
             onChanged={p.onLiteratureChanged}
+            onRemovedFromBoard={p.onLiteratureRemovedFromBoard}
             report={report}
             info={p.info}
           />
@@ -1296,22 +1303,38 @@ function NoteEditorPane(props: {
 
 function LiteratureEditorPane(props: {
   litId: string;
+  boardId?: string | null;
   initialFind?: string | null;
   onClearInitialFind?(): void;
   onChanged?(litId: string, patch: LiteraturePatch): void;
+  onRemovedFromBoard?(litId: string): void;
   report(e: unknown, prefix?: string): void;
   info?(text: string): void;
 }) {
-  const { litId, onChanged, initialFind, onClearInitialFind, report, info } = props;
+  const { litId, boardId, onChanged, onRemovedFromBoard, initialFind, onClearInitialFind, report, info } = props;
   const [lit, setLit] = useState<import("../types").Literature | null>(null);
   const [loading, setLoading] = useState(true);
   const [nonce, setNonce] = useState(0);
+  const [metaCollapsed, setMetaCollapsed] = useState(true);
+  const [editorDirty, setEditorDirty] = useState(false);
+  const [meta, setMeta] = useState({ author: "", url: "", captured_on: "" });
+  const metaRef = useRef(meta);
+  metaRef.current = meta;
+  const lastSavedLitRef = useRef<import("../types").Literature | null>(null);
+  const [boardMembership, setBoardMembership] = useState<{ boardId: string; boardName: string } | null>(null);
+  const [removing, setRemoving] = useState(false);
+
+  const updateMeta = (next: { author: string; url: string; captured_on: string }) => {
+    metaRef.current = next;
+    setMeta(next);
+  };
 
   useEffect(() => {
     let alive = true;
     api.getLiterature(litId).then((d) => {
       if (alive) {
         setLit(d);
+        updateMeta({ author: d.author, url: d.url, captured_on: d.captured_on });
         setLoading(false);
       }
     }).catch((e) => {
@@ -1321,7 +1344,49 @@ function LiteratureEditorPane(props: {
       }
     });
     return () => { alive = false; };
-  }, [litId, nonce, report]);
+  }, [litId, report]);
+
+  // 只在文獻確實位於目前白板時才顯示「從白板移除」；Dexie 沒有白板文獻關聯，不查
+  useEffect(() => {
+    setBoardMembership(null);
+    if (!boardId || getPreferredDriverType() === "dexie") return;
+    let alive = true;
+    api.getBoard(boardId).then((b) => {
+      if (!alive) return;
+      const onBoard = (b.literatures ?? []).some((l) => l.literature_id === litId);
+      setBoardMembership(onBoard ? { boardId: b.id, boardName: b.name } : null);
+    }).catch((e) => {
+      if (alive) report(e, "檢查文獻所在白板失敗");
+    });
+    return () => { alive = false; };
+  }, [boardId, litId, report]);
+
+  // 衝突後重新載入：先取回最新版本，再重建編輯器，否則編輯器會用舊版本號再次 409
+  const reload = async () => {
+    try {
+      const d = await api.getLiterature(litId);
+      setLit(d);
+      updateMeta({ author: d.author, url: d.url, captured_on: d.captured_on });
+      setNonce((n) => n + 1);
+    } catch (e) {
+      report(e, "重新載入文獻失敗");
+    }
+  };
+
+  const removeFromBoard = async () => {
+    if (!boardMembership || removing || editorDirty) return;
+    setRemoving(true);
+    try {
+      await api.removeLiteratureFromBoard(boardMembership.boardId, litId);
+      setBoardMembership(null);
+      info?.(`已從白板「${boardMembership.boardName}」移除文獻（文獻本身仍保留在文獻庫）`);
+      onRemovedFromBoard?.(litId);
+    } catch (e) {
+      report(e, "從白板移除文獻失敗");
+    } finally {
+      setRemoving(false);
+    }
+  };
 
   if (loading) return <div className="empty">載入文獻中…</div>;
   if (!lit) return <div className="empty">找不到此文獻</div>;
@@ -1338,23 +1403,151 @@ function LiteratureEditorPane(props: {
     warnings: lit.warnings,
   };
 
+  const metaKey = JSON.stringify([meta.author, meta.url, meta.captured_on]);
+  const metaSummary = [meta.author.trim(), meta.captured_on.trim(), meta.url.trim()].filter(Boolean).join(" · ") || "尚未填寫來源";
+
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: 8,
+          padding: "4px 8px",
+          marginBottom: 6,
+          background: "var(--panel-sub, rgba(255, 255, 255, 0.03))",
+          borderRadius: 6,
+          border: "1px solid var(--line, #334155)",
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setMetaCollapsed((v) => !v)}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            background: "none",
+            border: "none",
+            cursor: "pointer",
+            padding: 0,
+            fontSize: 12,
+            fontWeight: 600,
+            color: "var(--text)",
+            flexShrink: 0,
+          }}
+          title={metaCollapsed ? "展開作者、網址與擷取日期設定" : "收合來源資訊設定"}
+        >
+          <span>{metaCollapsed ? "▸ 展開來源資訊" : "▾ 收合來源資訊"}</span>
+        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+          {metaCollapsed && (
+            <span
+              className="muted"
+              style={{
+                fontSize: 11,
+                maxWidth: 260,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+              title={metaSummary}
+            >
+              {metaSummary}
+            </span>
+          )}
+          {boardMembership && onRemovedFromBoard && (
+            <button
+              type="button"
+              disabled={removing || editorDirty}
+              onClick={() => void removeFromBoard()}
+              style={{ fontSize: 11, padding: "2px 8px", flexShrink: 0 }}
+              title={
+                editorDirty
+                  ? "尚有未儲存的變更，請稍候自動儲存完成"
+                  : `從白板「${boardMembership.boardName}」移除這份文獻（文獻庫中的文獻本身不會被刪除）`
+              }
+            >
+              {removing ? "移除中…" : "從白板移除"}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {!metaCollapsed && (
+        <div className="resolve-box" style={{ marginBottom: 8 }}>
+          <div className="field-row">
+            <span className="muted">作者／來源說明：</span>
+            <input
+              value={meta.author}
+              onChange={(e) => updateMeta({ ...meta, author: e.target.value })}
+              maxLength={500}
+            />
+          </div>
+          <div className="field-row">
+            <span className="muted">原始網址（http:// 或 https://）：</span>
+            <input
+              value={meta.url}
+              onChange={(e) => updateMeta({ ...meta, url: e.target.value })}
+              maxLength={2000}
+            />
+          </div>
+          <div className="field-row">
+            <span className="muted">擷取日期：</span>
+            <input
+              type="date"
+              value={meta.captured_on}
+              onChange={(e) => updateMeta({ ...meta, captured_on: e.target.value })}
+            />
+          </div>
+        </div>
+      )}
+
       <Editor
         key={`${lit.id}:${nonce}`}
         card={asCard}
+        extraSaveKey={metaKey}
         save={async (patch, expected) => {
-          const res = await api.patchLiterature(lit.id, patch, expected);
+          const m = metaRef.current;
+          const url = m.url.trim();
+          if (url && !/^https?:\/\/\S+$/.test(url)) {
+            throw new Error("網址必須以 http:// 或 https:// 開頭");
+          }
+          const res = await api.patchLiterature(
+            lit.id,
+            {
+              title: patch.title,
+              body: patch.body,
+              author: m.author,
+              url,
+              captured_on: m.captured_on.trim(),
+            },
+            expected,
+          );
+          lastSavedLitRef.current = res;
           setLit(res);
-          return { ...asCard, title: res.title, body: res.body, updated_at: res.updated_at };
+          return {
+            ...asCard,
+            title: res.title,
+            body: res.body,
+            updated_at: res.updated_at,
+            warnings: res.warnings,
+          };
         }}
         allowMention={false}
         pasteTransform={htmlToMarkdownPaste}
         onSaved={(c) => {
-          onChanged?.(lit.id, { title: c.title, body: c.body });
+          const savedLit = lastSavedLitRef.current?.id === c.id ? lastSavedLitRef.current : null;
+          onChanged?.(lit.id, {
+            title: c.title,
+            body: c.body,
+            ...(savedLit ? { author: savedLit.author } : {}),
+          });
           info?.("已更新文獻內文");
         }}
-        onReload={() => setNonce((n) => n + 1)}
+        onReload={() => void reload()}
+        onDirtyChange={setEditorDirty}
         initialFind={initialFind}
         onClearInitialFind={onClearInitialFind}
         report={report}

@@ -1,13 +1,18 @@
-// @depends-on ../api.ts (listDailyStreams／listDailyStreamsRange／createDailyStream／patchDailyStream／unlockDailyStream／finishDailyStream／reopenDailyStream／peekDailyStream／convertDailyStream／deleteDailyStream／bindDailyCard／unbindDailyCard／listDailyChanges)
+// @depends-on ../api.ts (listDailyStreams／listDailyStreamsRange／createDailyStream／patchDailyStream／unlockDailyStream／finishDailyStream／reopenDailyStream／peekDailyStream／convertDailyStream／deleteDailyStream／bindDailyCard／unbindDailyCard／listDailyChanges／listActivityTasks／createActivityTask／patchActivityTask)
+// @depends-on ../lib/storage/index.ts (getPreferredDriverType：Dexie／iPad 端隱藏電腦端專屬當日任務區塊)
 // @depends-on 後端 daily.py 的狀態機：這裡按鈕的可用條件只是提示，真正的不變量（盲寫凍結、轉換後唯讀）在伺服器
 // @depends-on ../App.tsx (只在 viewMode === "daily" 時掛載；onOpenCard 是 openCardInCenter；centerEditing 轉 false 時要重抓異動清單)
+// @depends-on ./ActivityReminderModal.tsx (當日任務與維持項異動後派發 cardnote:reminders-changed 通知全站彈窗立即重查)
 // @depends-on ./Markdown.tsx (Markdown：source、onOpenCard)
-// @depends-on ../styles.css (.daily-*／.stream-*／.change-*／.journal-*／.archive-*)
+// @depends-on ../styles.css (.daily-*／.stream-*／.change-*／.journal-*／.archive-*／.daily-tasks-*)
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api";
+import { getPreferredDriverType } from "../lib/storage";
 import { messageOf } from "../notify";
 import {
   CARD_TYPE_LABELS,
+  type ActivityRoutine,
+  type ActivityTask,
   type DailyChange,
   type DailyStatus,
   type DailyStream,
@@ -31,6 +36,44 @@ const fmtTime = (iso: string) => {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+const toDatetimeLocalValue = (iso: string) => {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+};
+const fromDatetimeLocalValue = (val: string): string | null => {
+  const clean = val.trim();
+  if (!clean) return null;
+  const dt = new Date(clean);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt.toISOString();
+};
+const defaultTaskRemindLocal = (t: ActivityTask, viewDay: string) => {
+  if (t.remind_at) return toDatetimeLocalValue(t.remind_at);
+  const now = new Date();
+  const next = new Date(now.getTime() + 60 * 60_000);
+  next.setMinutes(0, 0, 0);
+  const baseDay = t.cadence === "day" ? t.period_key : viewDay;
+  const todayLocal = fmtDay(now);
+  const timePart = baseDay > todayLocal ? "09:00" : `${pad(next.getHours())}:00`;
+  return `${baseDay}T${timePart}`;
+};
+const formatRemindShort = (iso: string, viewDay: string) => {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  const datePart = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+  const timePart = `${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+  if (datePart === viewDay) return timePart;
+  return `${pad(dt.getMonth() + 1)}/${pad(dt.getDate())} ${timePart}`;
+};
+const notifyRemindersChanged = () => {
+  window.dispatchEvent(new Event("cardnote:reminders-changed"));
+};
+const maybeRequestNotificationPermission = () => {
+  if (typeof Notification !== "undefined" && Notification.permission === "default") {
+    void Notification.requestPermission();
+  }
 };
 type DailyViewMode = "card" | "journal" | "archive";
 // 本地日界線換成 UTC 區間 [from, to)；後端會再正規化並拒絕沒帶時區的值
@@ -58,6 +101,7 @@ const ICON = {
   check: "M20 6L9 17l-5-5",
   spark: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z",
   calendar: "M3 6h18v15H3zM8 3v4M16 3v4M3 10h18",
+  bell: "M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0",
 } as const;
 const Ico = ({ d, size = 14 }: { d: string; size?: number }) => (
   <svg
@@ -133,6 +177,156 @@ export function DailyReview({ version, centerEditing, onOpenCard, report, info }
   const [archiveTruncated, setArchiveTruncated] = useState(false);
   const [archiveErr, setArchiveErr] = useState("");
   const [selectedArchiveId, setSelectedArchiveId] = useState<string | null>(null);
+
+  const isDexie = getPreferredDriverType() === "dexie";
+  const [dayTasks, setDayTasks] = useState<ActivityTask[] | null>(null);
+  const [dayRoutines, setDayRoutines] = useState<ActivityRoutine[]>([]);
+  const [dayTasksErr, setDayTasksErr] = useState("");
+  const [dayTasksTick, setDayTasksTick] = useState(0);
+  const [newDayTaskTitle, setNewDayTaskTitle] = useState("");
+  const [addingDayTask, setAddingDayTask] = useState(false);
+  const [togglingTaskId, setTogglingTaskId] = useState<string | null>(null);
+  const [dayRemindEdit, setDayRemindEdit] = useState<{
+    kind: "task" | "routine";
+    id: string;
+    value: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setDayRemindEdit(null);
+  }, [day]);
+
+  const dayTasksSeq = useRef(0);
+  useEffect(() => {
+    if (isDexie || mode === "archive") return;
+    const my = ++dayTasksSeq.current;
+    setDayTasksErr("");
+    api
+      .listActivityTasks({ day })
+      .then((r) => {
+        if (my !== dayTasksSeq.current) return;
+        setDayTasks(r.items);
+        setDayRoutines(r.routines ?? []);
+      })
+      .catch((e) => {
+        if (my !== dayTasksSeq.current) return;
+        setDayTasks(null);
+        setDayRoutines([]);
+        setDayTasksErr(messageOf(e));
+      });
+  }, [day, version, centerEditing, mode, dayTasksTick, isDexie]);
+
+  const handleToggleDayRoutine = async (r: ActivityRoutine) => {
+    setTogglingTaskId(`rt-${r.id}`);
+    try {
+      await api.toggleActivityRoutine(r.id, { day, done: !r.done_today });
+      setDayTasksTick((n) => n + 1);
+      notifyRemindersChanged();
+    } catch (err) {
+      report(err, "更新每日維持狀態失敗");
+    } finally {
+      setTogglingTaskId(null);
+    }
+  };
+
+  const handleAddDayTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newDayTaskTitle.trim();
+    if (!title || addingDayTask) return;
+    setAddingDayTask(true);
+    try {
+      await api.createActivityTask({ title, cadence: "day", period_key: day });
+      setNewDayTaskTitle("");
+      setDayTasksTick((n) => n + 1);
+      notifyRemindersChanged();
+    } catch (err) {
+      report(err, "新增當日任務失敗");
+    } finally {
+      setAddingDayTask(false);
+    }
+  };
+
+  const handleToggleDayTask = async (t: ActivityTask) => {
+    setTogglingTaskId(t.id);
+    try {
+      const next = t.status === "done" ? "todo" : "done";
+      await api.patchActivityTask(t.id, { status: next });
+      if (next === "done") {
+        setDayRemindEdit((cur) => (cur?.kind === "task" && cur.id === t.id ? null : cur));
+      }
+      setDayTasksTick((n) => n + 1);
+      notifyRemindersChanged();
+    } catch (err) {
+      report(err, "更新任務狀態失敗");
+    } finally {
+      setTogglingTaskId(null);
+    }
+  };
+
+  const handleSaveDayTaskRemind = async (t: ActivityTask, localVal: string) => {
+    const iso = fromDatetimeLocalValue(localVal);
+    if (!iso) {
+      report(new Error("請選擇有效的提醒日期與時間"), "設定提醒失敗");
+      return;
+    }
+    maybeRequestNotificationPermission();
+    setTogglingTaskId(t.id);
+    try {
+      await api.patchActivityTask(t.id, { remind_at: iso });
+      setDayRemindEdit(null);
+      setDayTasksTick((n) => n + 1);
+      notifyRemindersChanged();
+    } catch (err) {
+      report(err, "設定任務提醒失敗");
+    } finally {
+      setTogglingTaskId(null);
+    }
+  };
+
+  const handleClearDayTaskRemind = async (t: ActivityTask) => {
+    setTogglingTaskId(t.id);
+    try {
+      await api.patchActivityTask(t.id, { remind_at: null });
+      setDayRemindEdit(null);
+      setDayTasksTick((n) => n + 1);
+      notifyRemindersChanged();
+    } catch (err) {
+      report(err, "清除任務提醒失敗");
+    } finally {
+      setTogglingTaskId(null);
+    }
+  };
+
+  const handleSaveDayRoutineRemind = async (r: ActivityRoutine, timeVal: string) => {
+    const clean = timeVal.trim();
+    if (!clean) return;
+    maybeRequestNotificationPermission();
+    setTogglingTaskId(`rt-${r.id}`);
+    try {
+      await api.patchActivityRoutine(r.id, { remind_time: clean });
+      setDayRemindEdit(null);
+      setDayTasksTick((n) => n + 1);
+      notifyRemindersChanged();
+    } catch (err) {
+      report(err, "設定每日提醒失敗");
+    } finally {
+      setTogglingTaskId(null);
+    }
+  };
+
+  const handleClearDayRoutineRemind = async (r: ActivityRoutine) => {
+    setTogglingTaskId(`rt-${r.id}`);
+    try {
+      await api.patchActivityRoutine(r.id, { remind_time: null });
+      setDayRemindEdit(null);
+      setDayTasksTick((n) => n + 1);
+      notifyRemindersChanged();
+    } catch (err) {
+      report(err, "清除每日提醒失敗");
+    } finally {
+      setTogglingTaskId(null);
+    }
+  };
 
   const streamSeq = useRef(0);
   useEffect(() => {
@@ -1109,6 +1303,260 @@ export function DailyReview({ version, centerEditing, onOpenCard, report, info }
         <aside
           className={`daily-side${mode === "card" && locked ? " locked" : ""}`}
         >
+          {!isDexie && mode !== "archive" && (
+            <section className="daily-tasks-box" aria-label="當日任務">
+              <div className="daily-tasks-head">
+                <strong>
+                  當日任務
+                  {dayTasks
+                    ? `（${dayTasks.filter((t) => t.status === "done").length}/${dayTasks.length}）`
+                    : ""}
+                </strong>
+                <span className="muted">{day}</span>
+              </div>
+              {dayTasksErr && (
+                <div className="banner danger" role="alert">
+                  載入任務失敗：{dayTasksErr}
+                  <button type="button" onClick={() => setDayTasksTick((n) => n + 1)}>
+                    重試
+                  </button>
+                </div>
+              )}
+              {dayTasks === null && !dayTasksErr && <div className="muted daily-tasks-empty">載入中…</div>}
+              {dayTasks !== null && dayRoutines.length > 0 && (
+                <ul className="daily-tasks-list daily-routines-list">
+                  {dayRoutines.map((r) => {
+                    const isBusy = togglingTaskId === `rt-${r.id}`;
+                    const isReminding = dayRemindEdit?.kind === "routine" && dayRemindEdit.id === r.id;
+                    return (
+                      <li
+                        key={r.id}
+                        className={`daily-task-item${r.done_today ? " done" : ""}`}
+                      >
+                        <div className="daily-task-row">
+                          <button
+                            type="button"
+                            className={`act-check-btn${r.done_today ? " checked" : ""}`}
+                            disabled={isBusy}
+                            aria-pressed={r.done_today}
+                            aria-label={r.done_today ? `取消維持 ${r.title}` : `完成維持 ${r.title}`}
+                            onClick={() => void handleToggleDayRoutine(r)}
+                          >
+                            {r.done_today && (
+                              <ui.Ico
+                                d={ICON.check}
+                                size={11}
+                              />
+                            )}
+                          </button>
+                          <span className="daily-task-title">{r.title}</span>
+                          <span className="act-routine-week-chip">{r.week_done_days}/7</span>
+                          {r.remind_time && (
+                            <span
+                              className="act-remind-chip"
+                              title={`每日 ${r.remind_time} 提醒`}
+                            >
+                              <ui.Ico
+                                d={ICON.bell}
+                                size={10}
+                              />
+                              {r.remind_time}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            className={`act-mini-btn${r.remind_time ? " active" : ""}`}
+                            disabled={isBusy}
+                            title={r.remind_time ? "調整或清除每日提醒" : "設定每日提醒時刻"}
+                            aria-label={r.remind_time ? `調整每日提醒 ${r.title}` : `設定每日提醒 ${r.title}`}
+                            onClick={() =>
+                              setDayRemindEdit(
+                                isReminding
+                                  ? null
+                                  : { kind: "routine", id: r.id, value: r.remind_time ?? "21:00" },
+                              )
+                            }
+                          >
+                            <ui.Ico
+                              d={ICON.bell}
+                              size={12}
+                            />
+                          </button>
+                        </div>
+                        {isReminding && (
+                          <div className="act-reschedule-bar">
+                            <input
+                              type="time"
+                              value={dayRemindEdit.value}
+                              aria-label="每日提醒時刻"
+                              onChange={(e) =>
+                                setDayRemindEdit({ kind: "routine", id: r.id, value: e.target.value })
+                              }
+                            />
+                            <button
+                              type="button"
+                              className="primary"
+                              disabled={isBusy || !dayRemindEdit.value}
+                              onClick={() => void handleSaveDayRoutineRemind(r, dayRemindEdit.value)}
+                            >
+                              儲存
+                            </button>
+                            {r.remind_time && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleClearDayRoutineRemind(r)}
+                              >
+                                清除
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setDayRemindEdit(null)}
+                            >
+                              取消
+                            </button>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {dayTasks !== null && dayTasks.length === 0 && dayRoutines.length === 0 && (
+                <div className="muted daily-tasks-empty">這一天尚未排定任務</div>
+              )}
+              {dayTasks !== null && dayTasks.length > 0 && (
+                <ul className="daily-tasks-list">
+                  {dayTasks.map((t) => {
+                    const isDone = t.status === "done";
+                    const isBusy = togglingTaskId === t.id;
+                    const isReminding = dayRemindEdit?.kind === "task" && dayRemindEdit.id === t.id;
+                    return (
+                      <li
+                        key={t.id}
+                        className={`daily-task-item${isDone ? " done" : ""}`}
+                      >
+                        <div className="daily-task-row">
+                          <button
+                            type="button"
+                            className={`act-check-btn${isDone ? " checked" : ""}`}
+                            disabled={isBusy}
+                            aria-pressed={isDone}
+                            aria-label={isDone ? `取消完成 ${t.title}` : `完成任務 ${t.title}`}
+                            onClick={() => void handleToggleDayTask(t)}
+                          >
+                            {isDone && (
+                              <ui.Ico
+                                d={ICON.check}
+                                size={11}
+                              />
+                            )}
+                          </button>
+                          <span className="daily-task-title">{t.title}</span>
+                          {t.plan_title && <span className="act-plan-chip">{t.plan_title}</span>}
+                          {t.remind_at && (
+                            <span
+                              className={`act-remind-chip${t.remind_acked_at ? " acked" : ""}`}
+                              title={
+                                t.remind_acked_at
+                                  ? "此提醒已確認"
+                                  : `預約提醒：${toDatetimeLocalValue(t.remind_at).replace("T", " ")}`
+                              }
+                            >
+                              <ui.Ico
+                                d={ICON.bell}
+                                size={10}
+                              />
+                              {formatRemindShort(t.remind_at, day)}
+                            </span>
+                          )}
+                          {t.postpone_count > 0 && (
+                            <span
+                              className="act-postpone-chip"
+                              title={`原訂 ${t.original_period}`}
+                            >
+                              延{t.postpone_count}
+                            </span>
+                          )}
+                          {!isDone && (
+                            <button
+                              type="button"
+                              className={`act-mini-btn${t.remind_at ? " active" : ""}`}
+                              disabled={isBusy}
+                              title={t.remind_at ? "調整或清除預約提醒" : "設定預約提醒"}
+                              aria-label={t.remind_at ? `調整提醒 ${t.title}` : `設定提醒 ${t.title}`}
+                              onClick={() =>
+                                setDayRemindEdit(
+                                  isReminding
+                                    ? null
+                                    : { kind: "task", id: t.id, value: defaultTaskRemindLocal(t, day) },
+                                )
+                              }
+                            >
+                              <ui.Ico
+                                d={ICON.bell}
+                                size={12}
+                              />
+                            </button>
+                          )}
+                        </div>
+                        {isReminding && (
+                          <div className="act-reschedule-bar">
+                            <input
+                              type="datetime-local"
+                              value={dayRemindEdit.value}
+                              aria-label="選擇提醒日期與時間"
+                              onChange={(e) =>
+                                setDayRemindEdit({ kind: "task", id: t.id, value: e.target.value })
+                              }
+                            />
+                            <button
+                              type="button"
+                              className="primary"
+                              disabled={isBusy || !dayRemindEdit.value}
+                              onClick={() => void handleSaveDayTaskRemind(t, dayRemindEdit.value)}
+                            >
+                              儲存
+                            </button>
+                            {t.remind_at && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleClearDayTaskRemind(t)}
+                              >
+                                清除
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setDayRemindEdit(null)}
+                            >
+                              取消
+                            </button>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              <form
+                className="daily-tasks-form"
+                onSubmit={(e) => void handleAddDayTask(e)}
+              >
+                <input
+                  value={newDayTaskTitle}
+                  placeholder="快速新增當日任務…"
+                  aria-label="快速新增當日任務"
+                  onChange={(e) => setNewDayTaskTitle(e.target.value)}
+                />
+                <button type="submit" disabled={addingDayTask || !newDayTaskTitle.trim()} aria-label="加入當日任務">
+                  <ui.Ico d={ICON.plus} size={13} />
+                </button>
+              </form>
+            </section>
+          )}
           <div className="daily-side-head">
             {mode === "card" && (
               <>

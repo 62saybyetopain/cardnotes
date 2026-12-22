@@ -629,8 +629,86 @@ export interface SyncPackage {
   mind_nodes?: MindNodeSyncItem[];
   mindmap_board_ids?: string[];
   tombstones?: SyncTombstoneItem[];
+  // 行動計畫、任務、每日維持項與打卡紀錄（僅電腦端）；沒有這四欄＝舊備份或 iPad 封包，覆蓋時保留本機既有資料，四欄必須同進同出
+  activity_plans?: SyncActivityPlanItem[];
+  activity_tasks?: SyncActivityTaskItem[];
+  activity_routines?: SyncActivityRoutineItem[];
+  activity_routine_logs?: SyncActivityRoutineLogItem[];
+  // 3D 解剖標記點與卡片綁定（僅電腦端）；沒有這兩欄＝舊備份或 iPad 封包，覆蓋時保留本機既有標記，兩欄必須同進同出
+  anatomy_pins?: SyncAnatomyPinItem[];
+  anatomy_pin_cards?: SyncAnatomyPinCardItem[];
   // 電腦端雲端備份才有：卡片內文與白板圖片引用的圖檔清單；iPad 據此下載缺少的圖片（iPad 不渲染白板圖片，不會下載它們）
   media?: SyncMediaEntry[];
+}
+
+export interface SyncAnatomyPinItem {
+  id: string;
+  seed_code: string | null;
+  layer_type: "trp" | "cc" | "acupoint";
+  label: string;
+  side: "r" | "l" | "mid";
+  status: "pending" | "placed";
+  pos_x: number | null;
+  pos_y: number | null;
+  pos_z: number | null;
+  normal_x: number | null;
+  normal_y: number | null;
+  normal_z: number | null;
+  anchor_system: "skin" | "skeleton" | "muscles" | "ligaments" | "nerves" | "brain_sense";
+  mesh_name: string;
+  sequence_codes: string;
+  referred_zones: string;
+  cun_ref: string | null;
+  localization_note: string;
+  updated_at: string;
+}
+
+export interface SyncAnatomyPinCardItem {
+  pin_id: string;
+  card_id: string;
+  created_at: string;
+}
+
+export interface SyncActivityPlanItem {
+  id: string;
+  title: string;
+  horizon: PlanHorizon;
+  status: PlanStatus;
+  target_day: string;
+  created_at: string;
+  closed_at: string | null;
+}
+
+export interface SyncActivityTaskItem {
+  id: string;
+  plan_id: string | null;
+  title: string;
+  cadence: TaskCadence;
+  period_key: string;
+  original_period: string;
+  postpone_count: number;
+  status: TaskStatus;
+  created_at: string;
+  completed_at: string | null;
+  remind_at: string | null;
+  remind_acked_at: string | null;
+}
+
+export interface SyncActivityRoutineItem {
+  id: string;
+  plan_id: string;
+  title: string;
+  created_at: string;
+  archived_at: string | null;
+  remind_time: string | null;
+  remind_acked_day: string | null;
+  remind_snooze_until: string | null;
+}
+
+export interface SyncActivityRoutineLogItem {
+  routine_id: string;
+  day: string;
+  completed_at: string;
 }
 
 export type MindNodeType = "text" | "card" | "board";
@@ -1187,5 +1265,106 @@ export interface ActivityFlashbackResponse {
   current_logical_day: string;
   on_this_day: ActivityFlashbackItem[];
   revisit_cards: ActivityRevisitCard[];
+}
+
+export type PlanHorizon = "short" | "mid" | "long";
+export type PlanStatus = "active" | "completed" | "archived";
+export type TaskCadence = "month" | "week" | "day";
+export type TaskStatus = "todo" | "done" | "dropped";
+
+export interface ActivityPlan {
+  id: string;
+  title: string;
+  horizon: PlanHorizon;
+  status: PlanStatus;
+  target_day: string;
+  created_at: string;
+  closed_at: string | null;
+  todo_count: number;
+  done_count: number;
+  dropped_count: number;
+}
+
+export interface ActivityTask {
+  id: string;
+  plan_id: string | null;
+  title: string;
+  cadence: TaskCadence;
+  period_key: string;
+  original_period: string;
+  postpone_count: number;
+  status: TaskStatus;
+  created_at: string;
+  completed_at: string | null;
+  remind_at: string | null;
+  remind_acked_at: string | null;
+  plan_title: string | null;
+  plan_horizon: PlanHorizon | null;
+  plan_status: PlanStatus | null;
+}
+
+export interface ActivityRoutine {
+  id: string;
+  plan_id: string;
+  title: string;
+  created_at: string;
+  archived_at: string | null;
+  remind_time: string | null;
+  remind_acked_day: string | null;
+  remind_snooze_until: string | null;
+  plan_title: string;
+  plan_horizon: PlanHorizon;
+  plan_status: PlanStatus;
+  done_today: boolean;
+  week_done_days: number;
+}
+
+export type ReminderItemKind = "task" | "routine";
+
+export interface ActivityDueReminder {
+  kind: ReminderItemKind;
+  id: string;
+  title: string;
+  plan_title: string | null;
+  cadence: TaskCadence | null;
+  period_key: string;
+  scheduled_at: string;
+  effective_due_at: string;
+  remind_time: string | null;
+}
+
+export interface ActivityDueRemindersResponse {
+  server_now: string;
+  current_logical_day: string;
+  items: ActivityDueReminder[];
+}
+
+export interface ActivityPlansResponse {
+  current_logical_day: string;
+  current_week: string;
+  current_month: string;
+  plans: ActivityPlan[];
+  tasks: ActivityTask[];
+  overdue_day_tasks: ActivityTask[];
+  routines: ActivityRoutine[];
+}
+
+export interface ActivityPlanResetResponse {
+  archived_plan: ActivityPlan;
+  new_plan: ActivityPlan;
+  carried_count: number;
+  carried_routines: number;
+}
+
+export interface ActivityResetAllResponse {
+  archived_plans: number;
+  dropped_tasks: number;
+  archived_routines: number;
+}
+
+export interface ActivityTasksResponse {
+  day: string | null;
+  items: ActivityTask[];
+  routines: ActivityRoutine[];
 }
 

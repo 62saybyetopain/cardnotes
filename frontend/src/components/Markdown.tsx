@@ -763,7 +763,7 @@ function CollapsibleDetailsSection({
 function CodeBlockView({ info, codeText }: { info: string; codeText: string }) {
   const lines = codeText.split("\n");
   const lineCount = lines.length;
-  const [collapsed, setCollapsed] = useState(lineCount > 25);
+  const [collapsed, setCollapsed] = useState(true);
   const [copied, setCopied] = useState(false);
 
   let lang = info;

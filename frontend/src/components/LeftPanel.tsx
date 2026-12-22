@@ -1,11 +1,13 @@
+// @depends-on ./ChecklistModal.tsx (ChecklistModal)
 // @depends-on ./SyncModal.tsx (SyncModal)
 // @depends-on ../lib/storage/index.ts (getPreferredDriverType)
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api } from "../api";
+import { api, httpApi } from "../api";
 import { getPreferredDriverType } from "../lib/storage";
 import { buildTree, descendantIds, isSameAxisGroup, tagPath, type TreeNode } from "../lib/tree";
 import type { ArchivedQuestion, Axis, BoardSummary, CardSummary, CleanupResult, Tag } from "../types";
 import { BoardDeleteDialog } from "./BoardDeleteDialog";
+import { ChecklistModal } from "./ChecklistModal";
 import { FacetPicker } from "./FacetPicker";
 import type { Filter } from "./RightPanel";
 import { SyncModal } from "./SyncModal";
@@ -32,6 +34,8 @@ interface Props {
   mindmapOpen?: boolean;
   onOpenGraph?(): void;
   graphOpen?: boolean;
+  onOpenAnatomy?(): void;
+  anatomyOpen?: boolean;
   onTagsChanged(): void;
   report(e: unknown, prefix?: string): void;
 }
@@ -59,7 +63,10 @@ type IconName =
   | "book"
   | "calendar"
   | "mindmap"
-  | "network";
+  | "network"
+  | "check-square"
+  | "cube"
+  | "power";
 
 const FOLDER_PATH = "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z";
 
@@ -185,6 +192,25 @@ const ICON_SHAPES: Record<IconName, ReactNode> = {
       <line x1="8.1" y1="18" x2="15.9" y2="18" />
     </>
   ),
+  "check-square": (
+    <>
+      <polyline points="9 11 12 14 22 4" />
+      <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+    </>
+  ),
+  cube: (
+    <>
+      <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+      <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
+      <line x1="12" y1="22.08" x2="12" y2="12" />
+    </>
+  ),
+  power: (
+    <>
+      <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+      <line x1="12" y1="2" x2="12" y2="12" />
+    </>
+  ),
 };
 
 function Icon({ name, size = 14 }: { name: IconName; size?: number }) {
@@ -231,7 +257,9 @@ export function LeftPanel(p: Props) {
   const [dragging, setDragging] = useState<Tag | null>(null);
   const [cleanup, setCleanup] = useState<CleanupResult | null>(null);
   const [cleaning, setCleaning] = useState(false);
+  const [shuttingDown, setShuttingDown] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [checklistOpen, setChecklistOpen] = useState(false);
   const [tagQuery, setTagQuery] = useState("");
   const [tagSearchOpen, setTagSearchOpen] = useState(false);
   const [showEmptyTags, setShowEmptyTags] = useState(false);
@@ -813,47 +841,45 @@ export function LeftPanel(p: Props) {
       )}
 
       {getPreferredDriverType() !== "dexie" && (
-        <>
+        <section>
+          <div className="section-head">
+            <h3>知識庫</h3>
+          </div>
           {p.onOpenGraph && (
-            <section>
-              <div className="section-head">
-                <h3>概念圖譜</h3>
-              </div>
-              <div className={`row nav-row${p.graphOpen ? " on" : ""}`}>
-                <button
-                  type="button"
-                  className="label"
-                  onClick={p.onOpenGraph}
-                  title="全域概念圖譜（以概念標籤為節點，探索共現群落）"
-                >
-                  <Icon name="network"/>{" "}
-                  概念圖譜
-                </button>
-              </div>
-            </section>
-          )}
-          <section>
-            <div className="section-head">
-              <h3>文獻庫</h3>
-            </div>
-            <div className={`row nav-row${p.literatureOpen ? " on" : ""}`}>
+            <div
+              className={`row nav-row${p.graphOpen ? " on" : ""}`}
+            >
               <button
+                type="button"
                 className="label"
-                onClick={p.onOpenLiterature}
-                title="完整引用的原文資料；卡片可掛文獻作為出處"
+                onClick={p.onOpenGraph}
+                title="全域概念圖譜（以概念標籤為節點，探索共現群落）"
               >
-                <Icon name="book"/>{" "}
-                文獻庫
+                <Icon name="network"/>{" "}
+                概念圖譜
               </button>
             </div>
-          </section>
-        </>
+          )}
+          <div
+            className={`row nav-row${p.literatureOpen ? " on" : ""}`}
+          >
+            <button
+              className="label"
+              onClick={p.onOpenLiterature}
+              title="完整引用的原文資料；卡片可掛文獻作為出處"
+            >
+              <Icon name="book"/>{" "}
+              文獻庫
+            </button>
+          </div>
+        </section>
       )}
 
-      <section style={{ paddingBottom: 4 }}>
-        <div className="section-head">
-          <h3>標籤</h3>
-        </div>
+      <details
+        open
+        className="side-group"
+      >
+        <summary className="side-group-head">標籤</summary>
         <div ref={searchWrapRef} style={{ position: "relative", padding: "4px 0" }}>
           <div className="tag-search">
             <Icon name="search" />
@@ -1011,10 +1037,9 @@ export function LeftPanel(p: Props) {
             </div>
           )}
         </div>
-      </section>
-
       <details open>
         <summary
+          className="tag-axis-head"
           onDragOver={(e) => {
             if (canDropOn(dragging, null, "location")) {
               e.preventDefault();
@@ -1063,7 +1088,7 @@ export function LeftPanel(p: Props) {
       </details>
 
       <details open>
-        <summary>
+        <summary className="tag-axis-head">
           {AXIS_LABEL.concept}
           <button
             className="add"
@@ -1120,11 +1145,38 @@ export function LeftPanel(p: Props) {
           ))
         )}
       </details>
+      </details>
 
-      <section>
-        <div className="section-head">
-          <h3>考卷複習</h3>
-        </div>
+      <details className="side-group">
+        <summary className="side-group-head">附屬功能</summary>
+        {!isDexie && (
+          <div
+            className={`row nav-row${checklistOpen ? " on" : ""}`}
+          >
+            <button
+              type="button"
+              className="label"
+              onClick={() => setChecklistOpen(true)}
+              title="管理 Telegram 定時檢查清單、休假日與雲端同步"
+            >
+              <Icon name="check-square" /> 檢核清單
+            </button>
+          </div>
+        )}
+        {p.onOpenAnatomy && (
+          <div
+            className={`row nav-row${p.anatomyOpen ? " on" : ""}`}
+          >
+            <button
+              type="button"
+              className="label"
+              onClick={p.onOpenAnatomy}
+              title="3D 解剖（分層檢視骨骼、肌肉、韌帶與標記點）"
+            >
+              <Icon name="cube" /> 3D 解剖
+            </button>
+          </div>
+        )}
         <div className="row nav-row">
           <button
             type="button"
@@ -1145,7 +1197,7 @@ export function LeftPanel(p: Props) {
             <Icon name="plus"/> 匯入考卷
           </button>
         </div>
-      </section>
+      </details>
 
       <section>
         <div className="section-head">
@@ -1156,14 +1208,59 @@ export function LeftPanel(p: Props) {
             <Icon name="cloud" /> 同步／備份
           </button>
         </div>
-        {getPreferredDriverType() !== "dexie" && (
-          <div className="row">
-            <button className="label" onClick={() => void openCleanup()} aria-label="清理孤兒媒體">
-              <Icon name="trash" /> 清理孤兒媒體
-            </button>
-          </div>
+        {!isDexie && (
+          <>
+            <div className="row">
+              <button className="label" onClick={() => void openCleanup()} aria-label="清理孤兒媒體">
+                <Icon name="trash" /> 清理孤兒媒體
+              </button>
+            </div>
+            <details>
+              <summary>服務控制</summary>
+              <div className="row">
+                <button
+                  type="button"
+                  className="label"
+                  disabled={shuttingDown}
+                  onClick={() =>
+                    void run(async () => {
+                      setShuttingDown(true);
+                      try {
+                        await httpApi.shutdownServer();
+                        p.report(null, "服務已關閉，可以安全關閉此分頁");
+                        window.close();
+                      } catch (e) {
+                        setShuttingDown(false);
+                        throw e;
+                      }
+                    }, "關閉服務失敗")
+                  }
+                  aria-label="關閉本機服務"
+                >
+                  <Icon name="power" /> {shuttingDown ? "正在關閉服務…" : "關閉服務"}
+                </button>
+              </div>
+            </details>
+          </>
         )}
       </section>
+
+      {checklistOpen && !isDexie && (
+        <ChecklistModal
+          boards={p.boards}
+          tags={p.tags}
+          onClose={() => setChecklistOpen(false)}
+          onSelectBoard={p.onSelectBoard}
+          onBoardsChanged={p.onBoardsChanged}
+          onTagsChanged={p.onTagsChanged}
+          onOpenSync={() => {
+            setChecklistOpen(false);
+            setSyncOpen(true);
+          }}
+          report={p.report}
+          info={(text) => p.report(null, text)}
+        />
+      )}
 
       {syncOpen && (
         <SyncModal

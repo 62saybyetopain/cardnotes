@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { messageOf } from "../notify";
+import { ActivityPlansPanel } from "./ActivityPlansPanel";
 import type {
   ActivityDaySummary,
   ActivityEventItem,
@@ -36,6 +37,8 @@ const EVENT_LABELS: Record<string, string> = {
   literature_cited: "引用文獻出處",
   mindmap_edited: "整理心智圖結構",
   question_archived: "封存問題路徑",
+  task_completed: "完成任務",
+  routine_completed: "完成每日維持",
   link_created: "建立語意連結",
   link_confirmed: "確認假說連結",
   link_reason_added: "補寫連結理由",
@@ -43,6 +46,7 @@ const EVENT_LABELS: Record<string, string> = {
   question_relation_created: "建立問題關聯",
   question_splitting: "拆解問題結構",
   question_concluded: "得出問題結論",
+  plan_completed: "達成計畫",
   daily_review_done: "完成今日總結",
 };
 
@@ -638,6 +642,14 @@ export function ActivityView({ version, centerEditing, onOpenCard, onOpenLiterat
                 </div>
               </div>
             </section>
+
+            {/* 計畫與任務雙窗口（日窗口／總計畫） */}
+            <ActivityPlansPanel
+              centerEditing={centerEditing}
+              version={version}
+              onActivityChanged={() => setReloadTick((n) => n + 1)}
+              report={report}
+            />
 
             {/* 主角二：長期看形狀 — 分位數貢獻熱力圖 ＋ 單日軌跡抽屜 */}
             <section

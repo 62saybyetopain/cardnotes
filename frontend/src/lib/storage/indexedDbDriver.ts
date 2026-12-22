@@ -2572,6 +2572,68 @@ export class IndexedDbDriver implements StorageDriver {
   async getActivityFlashback(): Promise<never> {
     return this.activityUnsupported();
   }
+  async listActivityPlans(): Promise<never> {
+    return this.activityUnsupported();
+  }
+  async createActivityPlan(): Promise<never> {
+    return this.activityUnsupported();
+  }
+  async patchActivityPlan(): Promise<never> {
+    return this.activityUnsupported();
+  }
+  async resetActivityPlan(): Promise<never> {
+    return this.activityUnsupported();
+  }
+  async resetAllActivityPlans(): Promise<never> {
+    return this.activityUnsupported();
+  }
+  async deleteActivityPlan(): Promise<never> {
+    return this.activityUnsupported();
+  }
+  async listActivityTasks(): Promise<never> {
+    return this.activityUnsupported();
+  }
+  async createActivityTask(): Promise<never> {
+    return this.activityUnsupported();
+  }
+  async patchActivityTask(): Promise<never> {
+    return this.activityUnsupported();
+  }
+  async deleteActivityTask(): Promise<never> {
+    return this.activityUnsupported();
+  }
+  async createActivityRoutine(): Promise<never> {
+    return this.activityUnsupported();
+  }
+  async patchActivityRoutine(): Promise<never> {
+    return this.activityUnsupported();
+  }
+  async toggleActivityRoutine(): Promise<never> {
+    return this.activityUnsupported();
+  }
+  async deleteActivityRoutine(): Promise<never> {
+    return this.activityUnsupported();
+  }
+  async listDueActivityReminders(): Promise<never> {
+    return this.activityUnsupported();
+  }
+
+  // ---- 3D 解剖標記點（僅電腦端 SQLite，Dexie 端大聲報錯避免靜默穿透 Proxy） ----
+  private anatomyUnsupported(): never {
+    throw new ApiError("UNSUPPORTED_ON_DEXIE", "3D 解剖 SQLite 同步僅電腦端可用", 400);
+  }
+  async listAnatomyPins(): Promise<never> {
+    return this.anatomyUnsupported();
+  }
+  async upsertAnatomyPin(): Promise<never> {
+    return this.anatomyUnsupported();
+  }
+  async deleteAnatomyPin(): Promise<never> {
+    return this.anatomyUnsupported();
+  }
+  async importAnatomyPins(): Promise<never> {
+    return this.anatomyUnsupported();
+  }
 
   // ---- 橋樑詞關係句型與評估（第一版僅電腦端 SQLite 支援，Dexie 讀取回空、寫入大聲報錯） ----
   // @depends-on: ./driver.ts::StorageDriver

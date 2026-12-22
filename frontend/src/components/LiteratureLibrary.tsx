@@ -1,5 +1,6 @@
 // @depends-on ../api.ts (listLiterature, createLiterature, getLiterature, patchLiterature, literatureDeletePreview, deleteLiterature 與收藏夾方法；僅電腦端)
 // @depends-on ./Editor.tsx (save／allowMention／pasteTransform：文獻編輯沿用卡片編輯器，貼上改用 lib/pasteHtml.ts 的 htmlToMarkdownPaste 保留網頁格式；card 參數以 asEditorCard 轉接，Editor 只用到 id／title／body／updated_at／warnings)
+// @depends-on ./Editor.tsx (extraSaveKey：來源欄位與標題、內文共用自動儲存與樂觀鎖，與 RightPanel.tsx::LiteratureEditorPane 行為統一)
 // @depends-on ./Markdown.tsx (Markdown：唯讀顯示；整段只有一個 YouTube 網址會渲染成點擊播放)
 // @depends-on ../styles.css (.lit-*)
 // @depends-on ../App.tsx (focusId：從卡片側跳進來時指定要顯示哪一份；顯示後由 onFocusConsumed 清除；onEditInCenter：App 以 lit:<id> 開中央編輯，要求 CardEditorPane 認得 lit: 前綴；literatureTick：App 每收到一次文獻儲存通知就遞增，本元件據此重抓，否則中央編輯存檔後這裡會顯示舊內文，再進內嵌編輯會以舊版本號觸發 409)
@@ -63,6 +64,13 @@ export function LiteratureLibrary(props: {
   const [tick, setTick] = useState(0); // 清單與收藏夾重抓
   const [dtick, setDtick] = useState(0); // 詳情重抓
   const [meta, setMeta] = useState({ author: "", url: "", captured_on: "" });
+  const metaRef = useRef(meta);
+  metaRef.current = meta;
+  const lastSavedLitRef = useRef<Literature | null>(null);
+  const updateMeta = (next: { author: string; url: string; captured_on: string }) => {
+    metaRef.current = next;
+    setMeta(next);
+  };
   const seq = useRef(0);
   const editingRef = useRef(false);
   editingRef.current = editing;
@@ -147,7 +155,7 @@ export function LiteratureLibrary(props: {
   // 內文還沒存進資料庫時，任何會換版本號、切換或刪除的動作都先擋下，不讓自動儲存與它互相覆蓋
   const blockedByDirty = (what: string): boolean => {
     if (!editorDirty) return false;
-    report(new Error("內文尚有未儲存的變更，請稍候自動儲存完成再操作"), what);
+    report(new Error("尚有未儲存的變更，請稍候自動儲存完成再操作"), what);
     return true;
   };
 
@@ -165,7 +173,9 @@ export function LiteratureLibrary(props: {
       const d = await api.createLiterature({ title: title.trim(), captured_on: todayLocal(), collection_id: colId });
       refreshList();
       setSelectedId(d.id);
-      setMeta({ author: d.author, url: d.url, captured_on: d.captured_on });
+      setDetail(d);
+      setDetailErr("");
+      updateMeta({ author: d.author, url: d.url, captured_on: d.captured_on });
       setEditing(true);
     } catch (e) {
       report(e, "新增文獻失敗");
@@ -174,7 +184,7 @@ export function LiteratureLibrary(props: {
 
   const startEdit = () => {
     if (!detail) return;
-    setMeta({ author: detail.author, url: detail.url, captured_on: detail.captured_on });
+    updateMeta({ author: detail.author, url: detail.url, captured_on: detail.captured_on });
     setEditing(true);
   };
 
@@ -185,35 +195,13 @@ export function LiteratureLibrary(props: {
     onEditInCenter(detail.id);
   };
 
-  const saveMeta = async () => {
-    if (!detail || blockedByDirty("儲存文獻欄位失敗")) return;
-    const url = meta.url.trim();
-    if (url && !/^https?:\/\/\S+$/.test(url)) {
-      report(new Error("網址必須以 http:// 或 https:// 開頭"), "儲存文獻欄位失敗");
-      return;
-    }
-    try {
-      const updated = await api.patchLiterature(
-        detail.id,
-        { author: meta.author, url, captured_on: meta.captured_on.trim() },
-        detail.updated_at,
-      );
-      setDetail(updated);
-      onChanged(updated.id, { title: updated.title, author: updated.author });
-      setNonce((n) => n + 1); // 版本號已變，重建編輯器才不會下次自動儲存就 409
-      refreshList();
-      info("已儲存文獻欄位");
-    } catch (e) {
-      report(e, "儲存文獻欄位失敗");
-    }
-  };
-
   // 衝突後重新載入：先取回最新版本，再重建編輯器，否則編輯器會用舊版本號再次衝突
   const reloadDetail = async () => {
     if (!detail) return;
     try {
       const d = await api.getLiterature(detail.id);
       setDetail(d);
+      updateMeta({ author: d.author, url: d.url, captured_on: d.captured_on });
       setNonce((n) => n + 1);
     } catch (e) {
       report(e, "重新載入文獻失敗");
@@ -221,15 +209,35 @@ export function LiteratureLibrary(props: {
   };
 
   const onEditorSaved = (c: CardDetail) => {
-    onChanged(c.id, { title: c.title, body: c.body });
+    const savedLit = lastSavedLitRef.current?.id === c.id ? lastSavedLitRef.current : null;
+    onChanged(c.id, {
+      title: c.title,
+      body: c.body,
+      ...(savedLit ? { author: savedLit.author } : {}),
+    });
     setDetail((cur) =>
       cur && cur.id === c.id
-        ? { ...cur, title: c.title, body: c.body, updated_at: c.updated_at, warnings: c.warnings }
+        ? {
+            ...cur,
+            title: c.title,
+            body: c.body,
+            ...(savedLit ? { author: savedLit.author, url: savedLit.url, captured_on: savedLit.captured_on } : {}),
+            updated_at: c.updated_at,
+            warnings: c.warnings,
+          }
         : cur,
     );
     setItems((prev) =>
       prev.map((it) =>
-        it.id === c.id ? { ...it, title: c.title, snippet: c.body.slice(0, 160), updated_at: c.updated_at } : it,
+        it.id === c.id
+          ? {
+              ...it,
+              title: c.title,
+              ...(savedLit ? { author: savedLit.author, url: savedLit.url, captured_on: savedLit.captured_on } : {}),
+              snippet: c.body.slice(0, 160),
+              updated_at: c.updated_at,
+            }
+          : it,
       ),
     );
   };
@@ -435,24 +443,27 @@ export function LiteratureLibrary(props: {
                 <div className="resolve-box">
                   <div className="field-row">
                     <span className="muted">作者／來源說明：</span>
-                    <input value={meta.author} onChange={(e) => setMeta({ ...meta, author: e.target.value })} maxLength={500} />
+                    <input
+                      value={meta.author}
+                      onChange={(e) => updateMeta({ ...meta, author: e.target.value })}
+                      maxLength={500}
+                    />
                   </div>
                   <div className="field-row">
                     <span className="muted">原始網址（http:// 或 https://）：</span>
-                    <input value={meta.url} onChange={(e) => setMeta({ ...meta, url: e.target.value })} maxLength={2000} />
+                    <input
+                      value={meta.url}
+                      onChange={(e) => updateMeta({ ...meta, url: e.target.value })}
+                      maxLength={2000}
+                    />
                   </div>
                   <div className="field-row">
                     <span className="muted">擷取日期：</span>
                     <input
                       type="date"
                       value={meta.captured_on}
-                      onChange={(e) => setMeta({ ...meta, captured_on: e.target.value })}
+                      onChange={(e) => updateMeta({ ...meta, captured_on: e.target.value })}
                     />
-                  </div>
-                  <div className="resolve-actions">
-                    <button className="primary" onClick={() => void saveMeta()}>
-                      儲存欄位
-                    </button>
                   </div>
                 </div>
               )}
@@ -500,7 +511,27 @@ export function LiteratureLibrary(props: {
                 <Editor
                   key={`${detail.id}:${nonce}`}
                   card={asEditorCard(detail)}
-                  save={async (patch, expected) => asEditorCard(await api.patchLiterature(detail.id, patch, expected))}
+                  extraSaveKey={JSON.stringify([meta.author, meta.url, meta.captured_on])}
+                  save={async (patch, expected) => {
+                    const m = metaRef.current;
+                    const url = m.url.trim();
+                    if (url && !/^https?:\/\/\S+$/.test(url)) {
+                      throw new Error("網址必須以 http:// 或 https:// 開頭");
+                    }
+                    const updated = await api.patchLiterature(
+                      detail.id,
+                      {
+                        title: patch.title,
+                        body: patch.body,
+                        author: m.author,
+                        url,
+                        captured_on: m.captured_on.trim(),
+                      },
+                      expected,
+                    );
+                    lastSavedLitRef.current = updated;
+                    return asEditorCard(updated);
+                  }}
                   allowMention={false}
                   pasteTransform={htmlToMarkdownPaste}
                   onSaved={onEditorSaved}
