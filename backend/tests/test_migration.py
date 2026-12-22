@@ -3,7 +3,7 @@ from contextlib import closing
 
 import pytest
 
-from app.db import init_db
+from app.db import SCHEMA_VERSION, init_db
 
 # 假設：依 schema.sql 與 _migrate_v1_to_v2 反推的 v1 結構（無 card_type/curation_status/
 # facet/definition/tag_aliases，axis 為 domain/type/free）。真實 v1 不同時，下列測試會大聲失敗。
@@ -99,7 +99,7 @@ def test_v1_migration_preserves_data_semantics(tmp_path):
     make_v1(db)
     init_db(db)
 
-    assert query(db, "PRAGMA user_version")[0][0] == 2
+    assert query(db, "PRAGMA user_version")[0][0] == SCHEMA_VERSION
     assert query(db, "SELECT id, title, body, card_type, curation_status FROM cards ORDER BY id") == [
         ("c1", "卡一", "內文一", "untyped", "inbox"),
         ("c2", "卡二", "內文二", "untyped", "inbox"),

@@ -101,14 +101,14 @@ def test_b5_links_idempotent_and_symmetric(client, api, db):
         json={
             "source_id": a["id"],
             "target_id": b["id"],
-            "relation_type": "support",
+            "relation_type": "支持",
             "status": "confirmed",
             "reason": "實驗數據支持",
         },
     )
     r2 = client.put(
         "/api/links",
-        json={"source_id": a["id"], "target_id": b["id"], "relation_type": "support"},
+        json={"source_id": a["id"], "target_id": b["id"], "relation_type": "支持"},
     )
     assert r1.json()["existed"] is False and r2.json()["existed"] is True
     assert r2.json()["reason"] == "實驗數據支持"
@@ -332,29 +332,29 @@ def test_c2_directed_named_links_and_patch(client, api):
         json={
             "source_id": a["id"],
             "target_id": b["id"],
-            "relation_type": "influence",
+            "relation_type": "導致",
             "status": "hypothesis",
             "reason": "吸氣輔助肌過度代償",
         },
     ).json()
-    assert l1["relation_type"] == "influence" and l1["status"] == "hypothesis"
+    assert l1["relation_type"] == "導致" and l1["status"] == "hypothesis"
     # 同方向可建立另一種關係類型（UNIQUE(source_id, target_id, relation_type)）
     l2 = client.put(
         "/api/links",
-        json={"source_id": a["id"], "target_id": b["id"], "relation_type": "extend", "status": "confirmed"},
+        json={"source_id": a["id"], "target_id": b["id"], "relation_type": "延伸", "status": "confirmed"},
     ).json()
     assert l2["existed"] is False
     assert len(client.get(f"/api/cards/{a['id']}").json()["links"]) == 2
     # 點選連線更新狀態與理由
     patched = client.patch(
         f"/api/links/{a['id']}/{b['id']}",
-        json={"old_relation_type": "influence", "status": "confirmed", "reason": "經臨床案例確認"},
+        json={"old_relation_type": "導致", "status": "confirmed", "reason": "經臨床案例確認"},
     ).json()
     assert patched["status"] == "confirmed" and patched["reason"] == "經臨床案例確認"
     # 僅刪除其中一種關係
-    client.delete(f"/api/links/{a['id']}/{b['id']}", params={"relation_type": "extend"})
+    client.delete(f"/api/links/{a['id']}/{b['id']}", params={"relation_type": "延伸"})
     rem = client.get(f"/api/cards/{a['id']}").json()["links"]
-    assert len(rem) == 1 and rem[0]["relation_type"] == "influence"
+    assert len(rem) == 1 and rem[0]["relation_type"] == "導致"
 
 
 # Checkpoint 2B：驗證白板視覺分組框（只負責空間視覺群組，刪除分組框不影響卡片與語意連結）

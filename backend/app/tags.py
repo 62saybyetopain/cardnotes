@@ -3,7 +3,8 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Query, Request
 
-from .db import descendant_ids, is_unique_violation, new_id, session, utc_now
+from .activity import ActivityEventType, parse_activity_context, record_event
+from .db import clear_tombstone, descendant_ids, is_unique_violation, new_id, record_tombstone, session, utc_now
 from .errors import AppError, ErrorCode
 from .schemas import Axis, TagAliasCreate, TagCreate, TagMergeRequest, TagPatch, TagResolveRequest
 
@@ -315,6 +316,7 @@ def merge_tag(source_id: str, payload: TagMergeRequest, request: Request):
                 (source["name"], target_id, utc_now()),
             )
         conn.execute("DELETE FROM tags WHERE id = ?", (source_id,))
+        record_tombstone(conn, "tag", source_id, source["name"])
         return _tag_dict(conn, _tag(conn, target_id))
 
 
@@ -357,25 +359,43 @@ def delete_tag(tag_id: str, request: Request):
         # 4-5. 移除歸屬與標籤本身（任何一步失敗，整個交易回滾）
         conn.execute("DELETE FROM card_tags WHERE tag_id = ?", (tag_id,))
         conn.execute("DELETE FROM tags WHERE id = ?", (tag_id,))
+        record_tombstone(conn, "tag", tag_id, tag["name"])
         return {"deleted": True, "reparented_children": plan["child_count"], "moved_cards": plan["card_count"] if parent_id else 0}
 
 
 @router.put("/cards/{card_id}/tags/{tag_id}")
 def assign_tag(card_id: str, tag_id: str, request: Request):
+    act = parse_activity_context(request)
     with session(request, write=True) as conn:
         if conn.execute("SELECT 1 FROM cards WHERE id = ?", (card_id,)).fetchone() is None:
             raise AppError(ErrorCode.NOT_FOUND, "卡片不存在", {"card_id": card_id})
         _tag(conn, tag_id)
         cur = conn.execute("INSERT OR IGNORE INTO card_tags (card_id, tag_id) VALUES (?, ?)", (card_id, tag_id))
+        clear_tombstone(conn, "card_tag", f"{card_id}|{tag_id}")
+        if cur.rowcount > 0:
+            c_row = conn.execute("SELECT title FROM cards WHERE id = ?", (card_id,)).fetchone()
+            record_event(
+                conn,
+                ActivityEventType.CARD_TAGGED,
+                "card",
+                card_id,
+                origin=act.origin,
+                device_id=act.device_id,
+                meta={"title": c_row["title"] if c_row else ""},
+            )
         return {"existed": cur.rowcount == 0}
 
 
 @router.delete("/cards/{card_id}/tags/{tag_id}")
 def unassign_tag(card_id: str, tag_id: str, request: Request):
     with session(request, write=True) as conn:
+        t_row = conn.execute("SELECT name FROM tags WHERE id = ?", (tag_id,)).fetchone()
+        c_row = conn.execute("SELECT title FROM cards WHERE id = ?", (card_id,)).fetchone()
         cur = conn.execute("DELETE FROM card_tags WHERE card_id = ? AND tag_id = ?", (card_id, tag_id))
         if cur.rowcount == 0:
             raise AppError(ErrorCode.NOT_FOUND, "這張卡片沒有這個標籤", {"card_id": card_id, "tag_id": tag_id})
+        label = f"{(c_row['title'] if c_row else '') or card_id[:8]} / {t_row['name'] if t_row else tag_id[:8]}"
+        record_tombstone(conn, "card_tag", f"{card_id}|{tag_id}", label)
         return {"removed": True}
 
 
@@ -473,3 +493,4 @@ def get_concept_graph(
             edges.append(e)
 
         return {"nodes": nodes, "edges": edges, "hidden_edges": hidden_edges}
+

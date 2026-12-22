@@ -10,6 +10,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Request
 
+from .activity import ActivityEventType, parse_activity_context, record_event
 from .db import is_unique_violation, new_id, session, utc_now
 from .errors import AppError, ErrorCode
 from .schemas import Axis, CardRelationPut, RelationPatternCreate, RelationPatternPatch
@@ -154,6 +155,7 @@ def get_card_relation(card_id: str, request: Request):
 
 @router.put("/cards/{card_id}/relation")
 def put_card_relation(card_id: str, payload: CardRelationPut, request: Request):
+    act = parse_activity_context(request)
     free = payload.free_sentence.strip()
     if payload.pattern_id is not None and free:
         raise AppError(ErrorCode.VALIDATION_ERROR, "已選句型時，自由關係句必須留空")
@@ -179,6 +181,16 @@ def put_card_relation(card_id: str, payload: CardRelationPut, request: Request):
                 free,
                 utc_now(),
             ),
+        )
+        c_row = conn.execute("SELECT title FROM cards WHERE id = ?", (card_id,)).fetchone()
+        record_event(
+            conn,
+            ActivityEventType.CARD_RELATION_SET,
+            "card",
+            card_id,
+            origin=act.origin,
+            device_id=act.device_id,
+            meta={"title": c_row["title"] if c_row else "", "pattern_id": payload.pattern_id},
         )
         return {"relation": _relation(conn, card_id)}
 

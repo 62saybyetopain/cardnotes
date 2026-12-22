@@ -17,6 +17,10 @@ logger = logging.getLogger("cardboard.media")
 router = APIRouter(prefix="/api")
 
 CHUNK = 1024 * 1024
+# 原因:清理媒體是不可逆操作,舊封包還原後再清理會讓圖檔永久消失;改為先移入垃圾桶保留一段時間,才有機會搭配還原前快照救回。
+# 數值是常數而非設定:config 未在本次提供,無法確認能否新增設定欄位。
+TRASH_DIRNAME = ".trash"
+TRASH_RETENTION_SECONDS = 30 * 24 * 3600
 MEDIA_REF = re.compile(r"!\[[^\]]*\]\(media:([0-9a-fA-F-]{36})\)")
 
 # kind, mime, 副檔名（由後端決定，與使用者輸入無關）
@@ -178,8 +182,16 @@ def cleanup_media(request: Request, dry_run: bool = True):
     cutoff_ts = time.time() - settings.orphan_grace_seconds
     with session(request, write=not dry_run) as conn:
         referenced: set[str] = set()
-        for r in conn.execute("SELECT body FROM cards"):
-            referenced.update(m.lower() for m in MEDIA_REF.findall(r["body"]))
+        # 原因：文獻內文也會引用圖片與影片；只掃卡片會把文獻的媒體判成孤兒，確認刪除後無法復原
+        # @depends-on literature.py / db.py::LITERATURE_TABLES_DDL（之後有新的內文來源，都要加進這裡）
+        for table in ("cards", "literature"):
+            for r in conn.execute(f"SELECT body FROM {table}"):
+                referenced.update(m.lower() for m in MEDIA_REF.findall(r["body"]))
+        # 白板圖片：以擺放表為單一事實來源——只要還有任何一張白板圖片擺著，這個圖檔就不是孤兒
+        # （同一圖檔被貼多次會共用一份，刪掉其中一張不會讓它變孤兒）。
+        # 原因：貼上的圖片在任何內文裡都沒有 ![](media:…) 引用，只掃內文會把它判成孤兒，確認刪除後無法復原
+        # @depends-on db.py::BOARD_IMAGES_DDL / boards.py（board_images.media_id；之後有新的非內文引用來源，都要加進這裡）
+        referenced.update(r["media_id"].lower() for r in conn.execute("SELECT DISTINCT media_id FROM board_images"))
         rows = conn.execute("SELECT * FROM media").fetchall()
         known_paths = {r["rel_path"] for r in rows}
         orphans = []
@@ -193,7 +205,11 @@ def cleanup_media(request: Request, dry_run: bool = True):
         stray = []
         if media_dir.is_dir():
             for p in media_dir.rglob("*"):
-                if not p.is_file() or ".tmp" in p.relative_to(media_dir).parts:
+                if not p.is_file():
+                    continue
+                # 原因:垃圾桶內的檔案不在 media 表裡,不排除會在每次清理被誤列為「游離檔案」;.tmp 沿用原有排除。
+                parts = p.relative_to(media_dir).parts
+                if ".tmp" in parts or TRASH_DIRNAME in parts:
                     continue
                 rel = p.relative_to(media_dir).as_posix()
                 if rel not in known_paths and p.stat().st_mtime <= cutoff_ts:
@@ -208,11 +224,27 @@ def cleanup_media(request: Request, dry_run: bool = True):
             "orphans": [{"id": r["id"], "rel_path": r["rel_path"], "byte_size": r["byte_size"]} for r in orphans],
             "stray_files": stray,  # 只列出，不刪
         }
-    for p in to_unlink:  # 資料庫提交成功後才刪檔案
+    # 原因:原本直接 unlink 無法反悔;改為保留相同的相對路徑移入垃圾桶(還原快照後可原樣搬回),
+    # 並用 utime 把檔案時間改成「進垃圾桶的時間」,否則保留期限會從圖片建立時起算,剛進桶就被清掉。
+    root = media_dir.resolve()
+    for p in to_unlink:  # 資料庫提交成功後才動檔案
+        dest = root / TRASH_DIRNAME / p.relative_to(root)
         try:
-            p.unlink()
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(p, dest)
+            os.utime(dest, None)
         except FileNotFoundError:
             logger.warning("清理時檔案已不存在：%s", p)
+    if not dry_run:
+        expire_before = time.time() - TRASH_RETENTION_SECONDS
+        trash = root / TRASH_DIRNAME
+        if trash.is_dir():
+            for t in trash.rglob("*"):
+                try:
+                    if t.is_file() and t.stat().st_mtime < expire_before:
+                        t.unlink()
+                except OSError:
+                    logger.error("清除過期垃圾桶檔案失敗：%s", t, exc_info=True)  # 只是多留檔案,不阻擋本次清理
     return result
 
 
@@ -220,3 +252,4 @@ def _iso_to_ts(iso: str) -> float:
     from datetime import datetime
 
     return datetime.fromisoformat(iso).timestamp()
+

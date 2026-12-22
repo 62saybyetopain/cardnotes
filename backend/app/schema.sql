@@ -14,16 +14,19 @@ PRAGMA journal_mode = WAL;
 -- 不需要追溯來源的話，這兩欄與 uq_cards_source 可整組刪掉
 -- ============================================================
 CREATE TABLE cards (
-    id              TEXT PRIMARY KEY,                 -- UUID 字串
+    id              TEXT PRIMARY KEY,                  -- UUID 字串
     title           TEXT NOT NULL DEFAULT '',
     body            TEXT NOT NULL DEFAULT '',
     card_type       TEXT NOT NULL DEFAULT 'untyped'
                     CHECK (card_type IN ('untyped', 'concept', 'mechanism', 'hypothesis', 'method', 'case', 'source', 'question')),
     curation_status TEXT NOT NULL DEFAULT 'inbox'
                     CHECK (curation_status IN ('inbox', 'curated')),
+    file_path       TEXT,                              -- 關聯的本機程式碼檔案路徑
+    file_hash       TEXT,                              -- 上次同步時的檔案 SHA-256
+    file_mtime      REAL,                              -- 上次同步時的檔案 mtime
     source_system   TEXT,
     source_id       TEXT,
-    created_at      TEXT NOT NULL,                    -- ISO 8601 UTC
+    created_at      TEXT NOT NULL,                     -- ISO 8601 UTC
     updated_at      TEXT NOT NULL,
     CHECK ((source_system IS NULL) = (source_id IS NULL))
 );
@@ -34,7 +37,7 @@ CREATE INDEX idx_cards_type ON cards (card_type);
 
 -- ============================================================
 -- 媒體：檔案放磁碟（以 sha256 命名去重），資料庫只存描述
--- 同一檔案可被多張卡片使用。孤兒＝id 沒有出現在任何卡片內文的媒體。
+-- 同一檔案可被多張卡片或文獻使用。孤兒＝id 沒有出現在任何卡片或文獻內文的媒體。
 -- 只由「手動清理」功能刪除，不自動刪；清理時先列出清單讓人確認，
 -- 並略過建立不到 24 小時的檔案（貼上圖片後、卡片尚未存檔時也會暫時像孤兒）
 -- 內文引用了不存在的 media id 時，介面要顯示「圖片遺失」，不能顯示成空白
@@ -54,8 +57,10 @@ CREATE TABLE media (
 
 -- ============================================================
 -- 卡片連結（有向具名關係）：表達 source_id -> target_id 的明確語意關係
--- relation_type：support（支持）、refute（反駁）、influence（可能影響）、
---                instance_of（是……的實例）、applied_to（應用於）、extend（延伸／補充）
+-- relation_type：值與知識庫 RELATION_TAXONOMY 同文（見 relation_types.py）：
+--                依賴、延伸、包含、類比、互補、應用於、導致、改善、張力、取代、限制、鄰接、指標於、保護性限制；
+--                cardnote 擴充：支持、反駁（論證立場）、實例（舊 instance_of，是否併入「包含」尚未決定）
+-- 對稱類型（類比、互補、鄰接、張力）沒有方向：只允許 source_id < target_id 一種寫法，由應用程式在寫入前統一
 -- status：confirmed（已確認）、hypothesis（待驗證假說）；系統推薦在接受前不寫入此表
 -- reason：連接理由（選填，說明為何兩張卡片存在此關係）
 -- 以 (source_id, target_id, relation_type) 為複合主鍵，允許同對卡片具備不同類型關係
@@ -63,14 +68,15 @@ CREATE TABLE media (
 CREATE TABLE links (
     source_id     TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
     target_id     TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
-    relation_type TEXT NOT NULL DEFAULT 'extend'
-                  CHECK (relation_type IN ('support', 'refute', 'influence', 'instance_of', 'applied_to', 'extend')),
+    relation_type TEXT NOT NULL DEFAULT '延伸'
+                  CHECK (relation_type IN ('依賴', '延伸', '包含', '類比', '互補', '應用於', '導致', '改善', '張力', '取代', '限制', '鄰接', '指標於', '保護性限制', '支持', '反駁', '實例')),
     status        TEXT NOT NULL DEFAULT 'confirmed'
                   CHECK (status IN ('confirmed', 'hypothesis')),
     reason        TEXT NOT NULL DEFAULT '',
     created_at    TEXT NOT NULL,
     PRIMARY KEY (source_id, target_id, relation_type),
-    CHECK (source_id <> target_id)
+    CHECK (source_id <> target_id),
+    CHECK (relation_type NOT IN ('類比', '互補', '張力', '鄰接') OR source_id < target_id)
 );
 CREATE INDEX idx_links_target ON links (target_id);
 
