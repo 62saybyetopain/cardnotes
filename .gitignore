@@ -28,6 +28,13 @@ Thumbs.db
 .idea/
 .env
 *.local
+*.log
+.pytest_cache/
 cardboard_backups/
 cardboard-pc-backup*.json
+*.bak
+/data/
+/備份/
+/解剖/
+/referred_pain_extract.txt
 *.bak

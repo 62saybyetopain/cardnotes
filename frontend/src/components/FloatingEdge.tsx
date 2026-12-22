@@ -1,3 +1,4 @@
+import { memo } from "react";
 import {
   BaseEdge,
   getBezierPath,
@@ -49,7 +50,7 @@ function anchorToward(from: Box, to: Box): Anchor {
   };
 }
 
-export function FloatingEdge({
+export const FloatingEdge = memo(function FloatingEdge({
   id,
   source,
   target,
@@ -95,4 +96,4 @@ export function FloatingEdge({
       labelBgBorderRadius={labelBgBorderRadius}
     />
   );
-}
+});
