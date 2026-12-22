@@ -1,6 +1,6 @@
 // 原因：@xyflow/react 的 Node 會蓋掉全域 DOM Node，使 ElsewhereBadge 內 e.target as Node 型別錯誤；改別名後 Node 仍是 DOM 型別。
 import { Handle, NodeResizer, Position, type Node as FlowNode, type NodeProps } from "@xyflow/react";
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import type { BoardElsewhere } from "../types";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -205,9 +205,13 @@ function ElsewhereBadge({ elsewhere, onOpenBoard }: { elsewhere?: BoardElsewhere
   );
 }
 
-export function CardNode({ id, data, selected }: NodeProps<CardFlowNode>) {
+function CardNodeInner({ id, data, selected }: NodeProps<CardFlowNode>) {
   const nodeRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const handleResizeEnd = useCallback(
+    (_e: unknown, p: { x: number; y: number; width: number; height: number }) => data.onResizeEnd(id, p),
+    [data, id],
+  );
 
   // 雙擊縮放把手：四角＝回預設大小；底邊＝量出全文高度交給 Board 切換（目前狀態由 Board 判斷）。
   // 任何把手的雙擊都攔截冒泡，避免被當成「雙擊卡片」而開啟編輯。
@@ -232,8 +236,8 @@ export function CardNode({ id, data, selected }: NodeProps<CardFlowNode>) {
         <NodeResizer
           minWidth={180}
           minHeight={80}
-          isVisible={true}
-          onResizeEnd={(_e, p) => data.onResizeEnd(id, p)}
+          isVisible={Boolean(selected)}
+          onResizeEnd={handleResizeEnd}
         />
         <Handle type="target" position={Position.Left} />
 
@@ -269,3 +273,8 @@ export function CardNode({ id, data, selected }: NodeProps<CardFlowNode>) {
     </ErrorBoundary>
   );
 }
+
+export const CardNode = memo(
+  CardNodeInner,
+  (prev, next) => prev.id === next.id && prev.selected === next.selected && prev.data === next.data,
+);

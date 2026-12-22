@@ -8,6 +8,7 @@ import {
   cloneElement,
   createContext,
   isValidElement,
+  memo,
   useContext,
   useEffect,
   useMemo,
@@ -1197,7 +1198,7 @@ function renderRichChildren(children: ReactNode): ReactNode {
   return parseRichTokenStream(tokens);
 }
 
-export function Markdown({
+export const Markdown = memo(function Markdown({
   source,
   onOpenCard,
 }: {
@@ -1324,5 +1325,5 @@ export function Markdown({
       </ReactMarkdown>
     </div>
   );
-}
+});
 

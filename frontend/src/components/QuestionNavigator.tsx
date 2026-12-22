@@ -4,7 +4,7 @@
 // @depends-on 後端 boards.py::get_question_page（self／children／path／archived 的欄位）
 // @depends-on Board.tsx（掛在 .board 容器內，Controls 的右邊；open／onClose 由 Board 管理）
 // @depends-on QuestionRelationEdge：有方向類型的箭頭＝board_a 指向 board_b（與 relKindLabel／relMarks 同一套語義）；樹上連線讀 TreeBranch 按鈕的 data-bid 量位置，並由 layoutRelLines 以格子 A* 繞開所有白板節點（只畫目前選取的來源）
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import type { BoardQuestionNode, BoardSummary, QuestionPage, QuestionPageSelf, QuestionRelation, QuestionRelationEdge, QuestionRelationType, QuestionStatus } from "../types";
 import { QUESTION_DIRECTED_RELATIONS, QUESTION_RELATION_LABELS, QUESTION_RELATION_TYPES } from "../types";
@@ -627,7 +627,7 @@ function TreeBranch({
   );
 }
 
-export function QuestionNavigator({ open, onClose, boardId, boards, onSelectBoard, onSelectCard, onBoardsChanged, report, info, docked = false }: Props) {
+export const QuestionNavigator = memo(function QuestionNavigator({ open, onClose, boardId, boards, onSelectBoard, onSelectCard, onBoardsChanged, report, info, docked = false }: Props) {
   const reportRef = useRef(report);
   reportRef.current = report;
   const [navTab, setNavTab] = useState<"path" | "mindmap">("path");
@@ -1568,7 +1568,7 @@ export function QuestionNavigator({ open, onClose, boardId, boards, onSelectBoar
       )}
     </div>
   );
-}
+});
 
 function MoveBoardModal(props: {
   boardId: string;

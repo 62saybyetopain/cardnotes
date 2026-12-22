@@ -38,6 +38,7 @@ import {
 } from "@xyflow/react";
 import {
   forwardRef,
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -142,6 +143,13 @@ type AnyFlowNode = CardFlowNode | GroupFlowNode | NoteFlowNode | LiteratureFlowN
 type PositionChange = Extract<NodeChange<AnyFlowNode>, { type: "position" }>;
 
 const GROUP_COLORS = ["slate", "blue", "green", "amber", "purple"] as const;
+const MULTI_SELECTION_KEY_CODE = ["Shift", "Control", "Meta"];
+const PAN_ON_DRAG = [0, 1];
+const isValidBoardConnection = (c: Edge | Connection) =>
+  c.source !== c.target &&
+  !c.source?.startsWith("group:") &&
+  !c.target?.startsWith("group:") &&
+  !(c.source?.startsWith("img:") && c.target?.startsWith("img:"));
 
 // 轉場預覽節點的 id 前綴（見 BoardInner 的轉場 effect）：預覽節點不進 nodes 狀態、不寫資料庫
 const PV_PREFIX = "pv:";
@@ -286,13 +294,13 @@ function SlidersStrokeIcon({ size = 13 }: { size?: number }) {
   );
 }
 
-function GroupNode({ data, selected }: NodeProps<GroupFlowNode>) {
+function GroupNodeInner({ data, selected }: NodeProps<GroupFlowNode>) {
   return (
     <div className={`group-node color-${data.color || "slate"}${selected ? " selected" : ""}`}>
       <NodeResizer
         minWidth={220}
         minHeight={140}
-        isVisible={true}
+        isVisible={Boolean(selected)}
         onResizeEnd={(_e, p) => data.onResizeEnd(data.groupId, p)}
       />
       <div className="group-header">
@@ -334,6 +342,11 @@ function GroupNode({ data, selected }: NodeProps<GroupFlowNode>) {
   );
 }
 
+const GroupNode = memo(
+  GroupNodeInner,
+  (prev, next) => prev.id === next.id && prev.selected === next.selected && prev.data === next.data,
+);
+
 // 預設寬度與卡片預設寬度一致，高度為卡片預設高度之 3 倍
 const NOTE_TEXT_MAX = 2000;
 const NOTE_DEFAULT_W = DEFAULT_CARD_W;
@@ -354,10 +367,15 @@ export interface LiteratureNodeData extends Record<string, unknown> {
 }
 export type LiteratureFlowNode = Node<LiteratureNodeData, "boardLiterature">;
 
-function LiteratureNode({ data, selected }: NodeProps<LiteratureFlowNode>) {
+function LiteratureNodeInner({ data, selected }: NodeProps<LiteratureFlowNode>) {
   return (
     <div className={`lit-node${selected ? " selected" : ""}`}>
-      <NodeResizer minWidth={180} minHeight={80} isVisible={true} onResizeEnd={(_e, p) => data.onResizeEnd(data.litId, p)} />
+      <NodeResizer
+        minWidth={180}
+        minHeight={80}
+        isVisible={Boolean(selected)}
+        onResizeEnd={(_e, p) => data.onResizeEnd(data.litId, p)}
+      />
       <div className="lit-node-head">
         <span>📖 文獻</span>
         {data.author && <span className="muted">· {data.author}</span>}
@@ -372,7 +390,12 @@ function LiteratureNode({ data, selected }: NodeProps<LiteratureFlowNode>) {
   );
 }
 
-function NoteNode({ data, selected }: NodeProps<NoteFlowNode>) {
+const LiteratureNode = memo(
+  LiteratureNodeInner,
+  (prev, next) => prev.id === next.id && prev.selected === next.selected && prev.data === next.data,
+);
+
+function NoteNodeInner({ data, selected }: NodeProps<NoteFlowNode>) {
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState(data.text);
 
@@ -389,7 +412,12 @@ function NoteNode({ data, selected }: NodeProps<NoteFlowNode>) {
 
   return (
     <div className={`note-node color-${data.color || "amber"}${selected ? " selected" : ""}`}>
-      <NodeResizer minWidth={NOTE_MIN_W} minHeight={NOTE_MIN_H} isVisible={true} onResizeEnd={(_e, p) => data.onResizeEnd(data.noteId, p)} />
+      <NodeResizer
+        minWidth={NOTE_MIN_W}
+        minHeight={NOTE_MIN_H}
+        isVisible={Boolean(selected)}
+        onResizeEnd={(_e, p) => data.onResizeEnd(data.noteId, p)}
+      />
       <div className="note-header">
         <span className="note-grip" title="按住此處可拖曳便利貼">
           ⠿
@@ -456,6 +484,11 @@ function NoteNode({ data, selected }: NodeProps<NoteFlowNode>) {
     </div>
   );
 }
+
+const NoteNode = memo(
+  NoteNodeInner,
+  (prev, next) => prev.id === next.id && prev.selected === next.selected && prev.data === next.data,
+);
 
 function CrosshairIcon({ size = 14 }: { size?: number }) {
   return (
@@ -2625,7 +2658,14 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         return c;
       });
 
-      setMagnetGuides((cur) => (cur.length === 0 && guides.length === 0 ? cur : guides));
+      setMagnetGuides((cur) =>
+        cur.length === guides.length &&
+        cur.every(
+          (g, i) => g.x1 === guides[i].x1 && g.y1 === guides[i].y1 && g.x2 === guides[i].x2 && g.y2 === guides[i].y2,
+        )
+          ? cur
+          : guides,
+      );
       setNodes((ns) => {
         const updated = applyNodeChanges(next, ns);
         // 若在分組框內框選導致卡片與分組框同時被選取，自動取消分組框的選取，確保後續拖曳只作用於卡片
@@ -4314,6 +4354,61 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
     [boardId, info, onCountChanged, onOpenCard, onSelectCard, report, rf, toGroupNode, toLiteratureNode, toNode, toNoteNode],
   );
 
+  const questionsRef = useRef(questions);
+  questionsRef.current = questions;
+
+  const onNodeClick = useCallback(
+    (e: React.MouseEvent, node: AnyFlowNode) => {
+      const target = e.target as HTMLElement;
+      if (target.closest(".media-size-bar") || target.closest(".nodrag")) return;
+      if (node.type === "card" || node.type === "boardNote" || node.type === "boardLiterature") {
+        if (node.type === "card") setLastClickedCardId(node.id);
+        if (!e.shiftKey && !e.ctrlKey && !e.metaKey) {
+          onSelectCard(node.id);
+        }
+      }
+    },
+    [onSelectCard],
+  );
+
+  const onNodeDoubleClick = useCallback(
+    (e: React.MouseEvent, node: AnyFlowNode) => {
+      const target = e.target as HTMLElement;
+      if (target.closest(".media-size-bar") || target.closest(".nodrag")) return;
+      if (node.type === "boardQuestion") {
+        questionsRef.current.enter((node as QuestionFlowNode).data.boardId);
+        return;
+      }
+      if (node.type === "card" || node.type === "boardNote" || node.type === "boardLiterature") {
+        onOpenCard?.(node.id);
+      }
+    },
+    [onOpenCard],
+  );
+
+  const onEdgeClick = useCallback((e: React.MouseEvent, edge: Edge) => {
+    const d = edge.data as { link?: BoardLink; imageLink?: BoardImageLink } | undefined;
+    if (d?.link) setEditingLink(d.link);
+    else if (d?.imageLink) {
+      // 圖片連線：不跳對話框，在點擊處旁邊彈出 ○／✕ 確認鈕（座標相對 .board，並限制在容器內）
+      const r = wrapRef.current?.getBoundingClientRect();
+      const px = e.clientX - (r?.left ?? 0);
+      const py = e.clientY - (r?.top ?? 0);
+      setImgLinkConfirm({
+        link: d.imageLink,
+        x: r ? Math.max(0, Math.min(px, r.width - 90)) : px,
+        y: r ? Math.max(0, Math.min(py, r.height - 56)) : py,
+      });
+    }
+  }, []);
+
+  const onMoveStart = useCallback(() => setImgLinkConfirm(null), []);
+  const onCloseNav = useCallback(() => setNavOpen(false), []);
+  const onNavBoardsChanged = useCallback(async () => {
+    await navBoardsChanged!();
+    await questionsRef.current.reload(); // 導航器改了問題結構（移動、新增）：目前畫布上的問題節點與子問題數要跟上
+  }, [navBoardsChanged]);
+
   const cardCount = nodes.filter((n) => n.type === "card").length;
   const designatedCenterNode = designatedCenterId
     ? selectedCards.find((n) => n.id === designatedCenterId)
@@ -4804,62 +4899,24 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
-        onNodeClick={(e, node) => {
-          const target = e.target as HTMLElement;
-          if (target.closest(".media-size-bar") || target.closest(".nodrag")) return;
-          if (node.type === "card" || node.type === "boardNote" || node.type === "boardLiterature") {
-            if (node.type === "card") setLastClickedCardId(node.id);
-            if (!e.shiftKey && !e.ctrlKey && !e.metaKey) {
-              onSelectCard(node.id);
-            }
-          }
-        }}
+        onNodeClick={onNodeClick}
         onNodeDragStart={onNodeDragStart}
         onNodeDrag={onNodeDrag}
         onNodeDragStop={onNodeDragStop}
-        onNodeDoubleClick={(e, node) => {
-          const target = e.target as HTMLElement;
-          if (target.closest(".media-size-bar") || target.closest(".nodrag")) return;
-          if (node.type === "boardQuestion") {
-            questions.enter((node as QuestionFlowNode).data.boardId);
-            return;
-          }
-          if (node.type === "card" || node.type === "boardNote" || node.type === "boardLiterature") {
-            onOpenCard?.(node.id);
-          }
-        }}
-        onEdgeClick={(e, edge) => {
-          const d = edge.data as { link?: BoardLink; imageLink?: BoardImageLink } | undefined;
-          if (d?.link) setEditingLink(d.link);
-          else if (d?.imageLink) {
-            // 圖片連線：不跳對話框，在點擊處旁邊彈出 ○／✕ 確認鈕（座標相對 .board，並限制在容器內）
-            const r = wrapRef.current?.getBoundingClientRect();
-            const px = e.clientX - (r?.left ?? 0);
-            const py = e.clientY - (r?.top ?? 0);
-            setImgLinkConfirm({
-              link: d.imageLink,
-              x: r ? Math.max(0, Math.min(px, r.width - 90)) : px,
-              y: r ? Math.max(0, Math.min(py, r.height - 56)) : py,
-            });
-          }
-        }}
+        onNodeDoubleClick={onNodeDoubleClick}
+        onEdgeClick={onEdgeClick}
         onConnect={onConnect}
         onSelectionChange={onSelectionChange}
         onMoveEnd={onMoveEnd}
-        onMoveStart={() => setImgLinkConfirm(null)}
+        onMoveStart={onMoveStart}
         onPaneContextMenu={questions.onPaneContextMenu}
-        isValidConnection={(c) =>
-          c.source !== c.target &&
-          !c.source?.startsWith("group:") &&
-          !c.target?.startsWith("group:") &&
-          !(c.source?.startsWith("img:") && c.target?.startsWith("img:"))
-        }
+        isValidConnection={isValidBoardConnection}
         connectionMode={ConnectionMode.Loose}
         selectionOnDrag={false}
         selectionMode={SelectionMode.Partial}
         selectionKeyCode="Space"
-        multiSelectionKeyCode={["Shift", "Control", "Meta"]}
-        panOnDrag={[0, 1]}
+        multiSelectionKeyCode={MULTI_SELECTION_KEY_CODE}
+        panOnDrag={PAN_ON_DRAG}
         panActivationKeyCode={null}
         snapToGrid={false} // 拖曳吸附改由 onNodesChange 的磁吸邏輯負責，不與格線吸附並用
         deleteKeyCode={null} // 停用內建刪除鍵，改由上面的處理（只從白板移除）
@@ -4951,15 +5008,12 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           <QuestionNavigator
             docked
             open={navOpen && active}
-            onClose={() => setNavOpen(false)}
+            onClose={onCloseNav}
             boardId={boardId}
             boards={navBoards!}
             onSelectBoard={navSelectBoard!}
             onSelectCard={onSelectCard}
-            onBoardsChanged={async () => {
-              await navBoardsChanged!();
-              await questions.reload(); // 導航器改了問題結構（移動、新增）：目前畫布上的問題節點與子問題數要跟上
-            }}
+            onBoardsChanged={onNavBoardsChanged}
             report={report}
             info={info}
           />
@@ -4972,6 +5026,12 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       {editingLink && (
         <LinkEditorModal
           link={editingLink}
+          links={links}
+          onReverseIncomplete={(added) => {
+            setLinks((ls) => [...ls, added]);
+            setEditingLink(null);
+            onLinksChanged();
+          }}
           nodes={nodes}
           onClose={() => setEditingLink(null)}
           onUpdated={(oldRel, updated) => {
@@ -5420,26 +5480,60 @@ function DropConflictModal(props: {
   );
 }
 
+// @depends-on ../api.ts (putLink 回傳 existed、deleteLink)：對調方向＝先建反向連結再刪舊連結，後端對有方向的關係類型必須區分 source／target
 function LinkEditorModal(props: {
   link: BoardLink;
+  links: BoardLink[];
   nodes: AnyFlowNode[];
   onClose(): void;
   onUpdated(oldRel: RelationType, updated: BoardLink): void;
+  onReverseIncomplete(added: BoardLink): void;
   onDeleted(link: BoardLink): void;
   report(e: unknown, prefix?: string): void;
 }) {
-  const { link, nodes, onClose, onUpdated, onDeleted, report } = props;
+  const { link, links, nodes, onClose, onUpdated, onReverseIncomplete, onDeleted, report } = props;
   const [relationType, setRelationType] = useState<RelationType>(link.relation_type);
   const [status, setStatus] = useState<LinkStatus>(link.status);
   const [reason, setReason] = useState<string>(link.reason ?? "");
+  const [reversed, setReversed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const directed = !isSymmetricRelation(relationType);
+  const swap = directed && reversed;
+  const fromId = swap ? link.target_id : link.source_id;
+  const toId = swap ? link.source_id : link.target_id;
 
   const titleOf = (id: string) => {
     const n = nodes.find((x): x is CardFlowNode => x.type === "card" && x.id === id);
     return n?.data.title || "（無標題）";
   };
 
-  const save = async () => {
+  const saveReversed = async () => {
+    if (links.some((l) => l.source_id === fromId && l.target_id === toId && l.relation_type === relationType)) {
+      report(new Error("反向的同類型連結已存在，原連結未變更"), "對調方向失敗");
+      return;
+    }
+    const r = await api.putLink(fromId, toId, { relation_type: relationType, status, reason });
+    if (r.existed) {
+      report(new Error("反向的同類型連結已存在，原連結未刪除；請重新載入白板確認"), "對調方向失敗");
+      return;
+    }
     try {
+      await api.deleteLink(link.source_id, link.target_id, link.relation_type);
+    } catch (e) {
+      onReverseIncomplete(normalizeLink(r));
+      report(e, "新方向已建立，但舊連結刪除失敗，目前兩個方向並存，請手動刪除舊連結");
+      return;
+    }
+    onUpdated(link.relation_type, normalizeLink(r));
+  };
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      if (swap) {
+        await saveReversed();
+        return;
+      }
       const updated = await api.patchLink(link.source_id, link.target_id, {
         old_relation_type: link.relation_type,
         relation_type: relationType,
@@ -5449,6 +5543,8 @@ function LinkEditorModal(props: {
       onUpdated(link.relation_type, updated);
     } catch (e) {
       report(e, "更新連結關係失敗");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -5466,13 +5562,25 @@ function LinkEditorModal(props: {
       <div className="modal-card" style={{ minWidth: 380 }}>
         <h4>設定語意關係</h4>
         <div className="link-direction-preview">
-          <strong>{titleOf(link.source_id)}</strong>
+          <strong>{titleOf(fromId)}</strong>
           <span className="muted">
-            {isSymmetricRelation(relationType)
-              ? ` ──(${RELATION_LABELS[relationType]})── `
-              : ` ──(${RELATION_LABELS[relationType]})──▶ `}
+            {directed
+              ? ` ──(${RELATION_LABELS[relationType]})──▶ `
+              : ` ──(${RELATION_LABELS[relationType]})── `}
           </span>
-          <strong>{titleOf(link.target_id)}</strong>
+          <strong>{titleOf(toId)}</strong>
+          {directed && (
+            <button
+              type="button"
+              onClick={() => setReversed((v) => !v)}
+              disabled={saving}
+              title="對調連線方向（按「儲存關係」後生效）"
+              aria-pressed={reversed}
+              style={{ marginLeft: 8 }}
+            >
+              ⇄ 對調方向
+            </button>
+          )}
         </div>
         <label className="field-row">
           <span className="muted">關係類型（A 對 B 的語意關係）：</span>
@@ -5505,12 +5613,21 @@ function LinkEditorModal(props: {
           />
         </label>
         <div className="modal-actions" style={{ justifyContent: "space-between" }}>
-          <button className="danger" style={{ marginTop: 0 }} onClick={() => void remove()}>
+          <button
+            className="danger"
+            style={{ marginTop: 0 }}
+            disabled={saving}
+            onClick={() => void remove()}
+          >
             刪除此連結
           </button>
           <div style={{ display: "flex", gap: 6 }}>
             <button onClick={onClose}>取消</button>
-            <button className="primary" onClick={() => void save()}>
+            <button
+              className="primary"
+              disabled={saving}
+              onClick={() => void save()}
+            >
               儲存關係
             </button>
           </div>

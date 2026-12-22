@@ -276,6 +276,14 @@ summary .add { float: right; border: 0; background: transparent; }
   border-radius: 12px;
   display: flex;
 }
+.react-flow__node-card,
+.react-flow__node-boardLiterature,
+.react-flow__node-boardNote {
+  contain: layout style;
+}
+.react-flow__node.dragging {
+  will-change: transform;
+}
 .card-node {
   position: relative;
   width: 100%;

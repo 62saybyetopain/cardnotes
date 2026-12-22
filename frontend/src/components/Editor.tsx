@@ -8,6 +8,7 @@
 // @depends-on ../lib/liveMarkdown.ts (編輯中的即時渲染；語法規則與 Markdown.tsx 重複一份)
 // @depends-on ../api.ts::writeCardFile／backend cards.py::write_card_file／RightPanel.tsx::FileLinkBox.handleWrite（後端寫入的是資料庫裡的內文，且要求 expected_updated_at 等於資料庫版本；所以取代後必須等 status 為 saved 才能寫檔，否則會悄悄把舊代碼寫進檔案並回報成功。FILE_CONFLICT 的確認流程與 FileLinkBox 相同，改其一要同步另一邊）
 // @depends-on 全域樣式 .modal 的 z-index（CodeReplaceModal 與「寫入綁定檔案」彈窗已 portal 到 document.body，z-index 必須高於頂部視圖切換列；若樣式使用 `.editor .modal` 這類後代選擇器，portal 後會失效）
+// @depends-on ./ChecklistModal.tsx (hasChecklistTag、validateChecklistCard：只在卡片含 tg-checklist 標籤時檢查排程語法並顯示低調單行提示，不阻擋自動儲存)
 import { useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { createPortal } from "react-dom";
 import { api, ApiError } from "../api";
@@ -35,6 +36,7 @@ import {
 import { insertAtCursor, isAcceptedMime, mediaRef } from "../lib/media";
 import { messageOf } from "../notify";
 import type { BoardLink, CardDetail } from "../types";
+import { hasChecklistTag, validateChecklistCard } from "./ChecklistModal";
 import { LiveSegmentEditor, type SegmentHandle } from "./LiveSegmentEditor";
 import { Markdown, MediaEmbed } from "./Markdown";
 import { MentionPopup } from "./MentionPopup";
@@ -1225,6 +1227,17 @@ export function Editor({ card, save, extraSaveKey, allowMention = true, plainPas
     .filter((w) => w.code === "MISSING_CARD")
     .reduce((n, w) => n + w.ids.length, 0);
 
+  const isChecklistCard = useMemo(() => hasChecklistTag(card.tags), [card.tags]);
+  const checklistValidation = useMemo(
+    () => (isChecklistCard ? validateChecklistCard(title, body) : null),
+    [isChecklistCard, title, body],
+  );
+  const checklistAllIssues = useMemo(
+    () => (checklistValidation ? [...checklistValidation.errors, ...checklistValidation.warnings] : []),
+    [checklistValidation],
+  );
+  const [checklistDetailOpen, setChecklistDetailOpen] = useState(false);
+
   const [openMenu, setOpenMenu] = useState<"bullet" | "ordered" | null>(null);
   const [tablePickerOpen, setTablePickerOpen] = useState(false);
 
@@ -1809,8 +1822,88 @@ export function Editor({ card, save, extraSaveKey, allowMention = true, plainPas
         </div>
       )}
       {missingCardCount > 0 && (
-        <div className="banner warn" role="alert">
+        <div
+          className="banner warn"
+          role="alert"
+        >
           內文引用了 {missingCardCount} 張不存在的卡片。
+        </div>
+      )}
+      {checklistAllIssues.length > 0 && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            padding: "2px 6px",
+            margin: "2px 0 4px",
+            fontSize: 11.5,
+            lineHeight: 1.45,
+            color:
+              checklistValidation && checklistValidation.errors.length > 0
+                ? "var(--warn, #d97706)"
+                : "var(--muted, #94a3b8)",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              minWidth: 0,
+            }}
+            title={checklistAllIssues.join("\n")}
+          >
+            <span
+              style={{
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+                flex: 1,
+                minWidth: 0,
+              }}
+            >
+              {checklistValidation && checklistValidation.errors.length > 0 ? "排程格式：" : "排程提醒："}
+              {checklistAllIssues[0]}
+            </span>
+            {checklistAllIssues.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setChecklistDetailOpen((v) => !v)}
+                style={{
+                  background: "none",
+                  border: "none",
+                  padding: 0,
+                  fontSize: 11,
+                  color: "inherit",
+                  textDecoration: "underline",
+                  cursor: "pointer",
+                  flexShrink: 0,
+                  opacity: 0.85,
+                }}
+              >
+                {checklistDetailOpen ? "收合" : `另有 ${checklistAllIssues.length - 1} 項`}
+              </button>
+            )}
+          </div>
+          {checklistDetailOpen && checklistAllIssues.length > 1 && (
+            <div
+              style={{
+                marginTop: 2,
+                paddingLeft: 8,
+                display: "flex",
+                flexDirection: "column",
+                gap: 1,
+              }}
+            >
+              {checklistAllIssues.slice(1).map((msg, idx) => (
+                <div
+                  key={idx}
+                >
+                  • {msg}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
       {findOpen && !previewing && (

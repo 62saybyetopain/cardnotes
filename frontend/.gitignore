@@ -36,3 +36,7 @@ pnpm-debug.log*
 
 # 測試覆蓋率報表
 coverage/
+
+cardboard_backups/
+cardboard-pc-backup*.json
+*.bak

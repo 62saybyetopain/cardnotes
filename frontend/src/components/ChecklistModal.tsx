@@ -3,6 +3,7 @@
 // @depends-on ../lib/p2p.ts (getCloudAuthMode, getGoogleAuthState, getSavedCloudCredential, uploadPcBackupToCloud)
 // @depends-on ../types.ts (BoardCard, BoardSummary, CardDetail, Tag)
 // @depends-on GAS 程式碼.gs::parseChecklistCard_（@days / @dates / @off / @time / @pause 與 - [ ] 語法契約須雙端一致）
+// @depends-on ./Editor.tsx (匯出 hasChecklistTag、validateChecklistCard 供具 tg-checklist 標籤的卡片在一般編輯器顯示低調排程格式提示)
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { mediaUrl } from "../lib/media";
@@ -133,19 +134,185 @@ function validateOffExpression(expr: string): string | null {
   return null;
 }
 
-function validateTimesExpression(expr: string): string | null {
+export interface ChecklistValidationResult {
+  errors: string[];
+  warnings: string[];
+}
+
+const SUSPECT_DIRECTIVE_RE = /^[@＠]\s*(days?|dates?|offs?|times?|paused?)(?:\b|\d)/i;
+const VALID_DIRECTIVE_RE = /^@(days|dates|off|time|pause)\b/i;
+const MALFORMED_CHECKBOX_RE = /^\s*(?:-\s*\[\s*[xX ]?\s*\]\s*\S|\*\s*\[\s*[xX ]?\s*\]\s*\S)/;
+
+export function hasChecklistTag(tags: readonly Pick<Tag, "name">[] | undefined): boolean {
+  return Boolean(tags?.some((t) => t.name.trim().toLowerCase() === CHECKLIST_TAG_NAME));
+}
+
+function hasEmptyComma(expr: string): boolean {
   const trimmed = expr.trim();
-  if (!trimmed) return "請至少設定一個推播時間（例如 12:50 或 12:50, 22:00）";
+  if (!trimmed) return false;
+  return trimmed.split(",").some((part) => part.trim() === "");
+}
+
+function parseTimesExpression(expr: string): { times: string[]; error: string | null } {
+  const trimmed = expr.trim();
+  if (!trimmed) return { times: [], error: "請至少設定一個推播時間（例如 12:50 或 12:50, 22:00）" };
   const tokens = trimmed.split(",").map((s) => s.trim()).filter(Boolean);
-  if (tokens.length === 0) return "無法解析任何時間";
+  if (tokens.length === 0) return { times: [], error: "無法解析任何時間" };
+  const times: string[] = [];
   for (const token of tokens) {
     const m = token.match(/^(\d{1,2}):(\d{2})$/);
-    if (!m) return `時間 "${token}" 須為半形 HH:mm 格式`;
+    if (!m) return { times: [], error: `時間 "${token}" 須為半形 HH:mm 格式` };
     const hh = Number(m[1]);
     const mm = Number(m[2]);
-    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return `時間 "${token}" 超出 00:00-23:59`;
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return { times: [], error: `時間 "${token}" 超出 00:00-23:59` };
+    times.push(`${pad2(hh)}:${pad2(mm)}`);
   }
-  return null;
+  return { times, error: null };
+}
+
+function scanNoteWarnings(rawLines: string[]): string[] {
+  const warnings: string[] = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const rawLine = rawLines[i];
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (VALID_DIRECTIVE_RE.test(trimmed)) {
+      warnings.push(`備註第 ${i + 1} 行含排程指令，請移至上方對應欄位：「${trimmed.slice(0, 30)}」`);
+      continue;
+    }
+    if (SUSPECT_DIRECTIVE_RE.test(trimmed)) {
+      warnings.push(`備註第 ${i + 1} 行疑似排程指令拼錯或全形＠：「${trimmed.slice(0, 30)}」`);
+      continue;
+    }
+    if (MALFORMED_CHECKBOX_RE.test(rawLine)) {
+      warnings.push(`備註第 ${i + 1} 行疑似核取方塊漏空白（須為「- [ ] 項目」）：「${trimmed.slice(0, 30)}」`);
+    }
+  }
+  return warnings;
+}
+
+export function validateChecklistCard(title: string, body: string): ChecklistValidationResult {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  if (!title.trim()) errors.push("請填入清單標題");
+
+  const lines = String(body || "").split(/\r?\n/);
+  let hasValidDays = false;
+  let hasValidDates = false;
+  let daysLineCount = 0;
+  let datesLineCount = 0;
+  let paused = false;
+  let validTimeCount = 0;
+  let itemCount = 0;
+  const seenTimes = new Set<string>();
+  const dupTimes = new Set<string>();
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    if (/^@days\b/i.test(trimmed)) {
+      daysLineCount += 1;
+      const value = trimmed.replace(/^@days\s*/i, "").trim();
+      const err = validateNumberExpression(value, 1, 7, true);
+      if (err) {
+        errors.push(`@days 格式錯誤：${err}`);
+      } else {
+        hasValidDays = true;
+        if (hasEmptyComma(value)) warnings.push("@days 含有多餘逗號");
+      }
+      continue;
+    }
+
+    if (/^@dates\b/i.test(trimmed)) {
+      datesLineCount += 1;
+      const value = trimmed.replace(/^@dates\s*/i, "").trim();
+      const err = validateNumberExpression(value, 1, 31, false);
+      if (err) {
+        errors.push(`@dates 格式錯誤：${err}`);
+      } else {
+        hasValidDates = true;
+        if (hasEmptyComma(value)) warnings.push("@dates 含有多餘逗號");
+      }
+      continue;
+    }
+
+    if (/^@off\b/i.test(trimmed)) {
+      const value = trimmed.replace(/^@off\s*/i, "").trim();
+      if (!value) {
+        errors.push("@off 休假日格式錯誤：內容為空");
+      } else {
+        const err = validateOffExpression(value);
+        if (err) errors.push(`@off 休假日格式錯誤：${err}`);
+        else if (hasEmptyComma(value)) warnings.push("@off 含有多餘逗號");
+      }
+      continue;
+    }
+
+    if (/^@time\b/i.test(trimmed)) {
+      const value = trimmed.replace(/^@time\s*/i, "").trim();
+      const parsed = parseTimesExpression(value);
+      if (parsed.error) {
+        errors.push(`@time 格式錯誤：${parsed.error}`);
+      } else {
+        validTimeCount += parsed.times.length;
+        if (hasEmptyComma(value)) warnings.push("@time 含有多餘逗號");
+        for (const t of parsed.times) {
+          if (seenTimes.has(t)) dupTimes.add(t);
+          else seenTimes.add(t);
+        }
+      }
+      continue;
+    }
+
+    if (/^@pause\b/i.test(trimmed)) {
+      const value = trimmed.replace(/^@pause\s*/i, "").trim().toLowerCase();
+      if (value === "true" || value === "1" || value === "yes") {
+        paused = true;
+      } else if (value === "false" || value === "0" || value === "no") {
+        paused = false;
+      } else {
+        errors.push(`@pause 格式錯誤（"${value}"）：僅接受 true 或 false`);
+      }
+      continue;
+    }
+
+    const itemMatch = rawLine.match(/^\s*-\s+\[\s*[xX ]?\s*\]\s+(.+)$/);
+    if (itemMatch) {
+      if (itemMatch[1].trim()) itemCount += 1;
+      continue;
+    }
+
+    if (SUSPECT_DIRECTIVE_RE.test(trimmed)) {
+      warnings.push(`第 ${i + 1} 行疑似排程指令拼錯或全形＠：「${trimmed.slice(0, 30)}」`);
+      continue;
+    }
+    if (MALFORMED_CHECKBOX_RE.test(rawLine)) {
+      warnings.push(`第 ${i + 1} 行疑似核取方塊漏空白（須為「- [ ] 項目」）：「${trimmed.slice(0, 30)}」`);
+    }
+  }
+
+  if (daysLineCount > 1) warnings.push("重複出現多行 @days，GAS 只會套用最後一行");
+  if (datesLineCount > 1) warnings.push("重複出現多行 @dates，GAS 只會套用最後一行");
+  if (dupTimes.size > 0) warnings.push(`@time 重複設定時間：${Array.from(dupTimes).join(", ")}`);
+
+  if (!paused) {
+    if (!hasValidDays && !hasValidDates) {
+      errors.push("請至少填寫「每週推播日（@days）」或「每月固定日（@dates）」其中一項");
+    }
+    if (validTimeCount === 0) {
+      errors.push("請填寫「推播時間（@time）」");
+    }
+    if (itemCount === 0) {
+      errors.push("請至少填寫 1 個檢查項目（- [ ] 事項）");
+    }
+  }
+  if (itemCount > MAX_ITEMS_PER_CARD) {
+    errors.push(`檢查項目不可超過 ${MAX_ITEMS_PER_CARD} 項（目前 ${itemCount} 項）`);
+  }
+
+  return { errors, warnings };
 }
 
 function extractItemsFromText(itemsText: string): string[] {
@@ -155,25 +322,44 @@ function extractItemsFromText(itemsText: string): string[] {
     .filter(Boolean);
 }
 
-function validateForm(form: ChecklistFormState): string[] {
+function validateForm(form: ChecklistFormState): ChecklistValidationResult {
   const errors: string[] = [];
+  const warnings: string[] = [];
   if (!form.title.trim()) errors.push("請填入清單標題");
 
   if (form.days.trim()) {
     const e = validateNumberExpression(form.days, 1, 7, true);
     if (e) errors.push(`@days 格式錯誤：${e}`);
+    else if (hasEmptyComma(form.days)) warnings.push("@days 含有多餘逗號");
   }
   if (form.dates.trim()) {
     const e = validateNumberExpression(form.dates, 1, 31, false);
     if (e) errors.push(`@dates 格式錯誤：${e}`);
+    else if (hasEmptyComma(form.dates)) warnings.push("@dates 含有多餘逗號");
   }
   if (form.off.trim()) {
     const e = validateOffExpression(form.off);
     if (e) errors.push(`@off 休假日格式錯誤：${e}`);
+    else if (hasEmptyComma(form.off)) warnings.push("@off 含有多餘逗號");
   }
   if (form.times.trim()) {
-    const e = validateTimesExpression(form.times);
-    if (e) errors.push(`@time 格式錯誤：${e}`);
+    const parsed = parseTimesExpression(form.times);
+    if (parsed.error) {
+      errors.push(`@time 格式錯誤：${parsed.error}`);
+    } else {
+      if (hasEmptyComma(form.times)) warnings.push("@time 含有多餘逗號");
+      const seen = new Set<string>();
+      const dups = new Set<string>();
+      for (const t of parsed.times) {
+        if (seen.has(t)) dups.add(t);
+        else seen.add(t);
+      }
+      if (dups.size > 0) warnings.push(`@time 重複設定時間：${Array.from(dups).join(", ")}`);
+    }
+  }
+
+  if (form.notes.trim()) {
+    warnings.push(...scanNoteWarnings(form.notes.split(/\r?\n/)));
   }
 
   const items = extractItemsFromText(form.itemsText);
@@ -191,7 +377,7 @@ function validateForm(form: ChecklistFormState): string[] {
   if (items.length > MAX_ITEMS_PER_CARD) {
     errors.push(`檢查項目不可超過 ${MAX_ITEMS_PER_CARD} 項（目前 ${items.length} 項）`);
   }
-  return errors;
+  return { errors, warnings };
 }
 
 function parseCardToForm(card: CardDetail): ChecklistFormState {
@@ -353,7 +539,9 @@ export function ChecklistModal({
   );
 
   const isDirty = useMemo(() => !isSameForm(form, baselineForm), [form, baselineForm]);
-  const validationErrors = useMemo(() => validateForm(form), [form]);
+  const validation = useMemo(() => validateForm(form), [form]);
+  const validationErrors = validation.errors;
+  const validationWarnings = validation.warnings;
 
   const authMode = getCloudAuthMode();
   const cloudReady =
@@ -443,7 +631,7 @@ export function ChecklistModal({
   };
 
   const handleSave = async () => {
-    const errs = validateForm(form);
+    const { errors: errs } = validateForm(form);
     if (errs.length > 0) {
       report(new Error(errs.join("；")), "清單語法有誤，尚未儲存");
       return;
@@ -533,6 +721,17 @@ export function ChecklistModal({
       report(new Error("目前表單尚有未儲存的修改，請先點擊「儲存」再上傳雲端備份"), "尚未儲存");
       return;
     }
+    const brokenCards = cards.filter((c) => validateChecklistCard(c.title, c.body).errors.length > 0);
+    if (
+      brokenCards.length > 0 &&
+      !window.confirm(
+        `以下 ${brokenCards.length} 張檢核清單有語法錯誤，上傳後 GAS 排程將跳過：\n` +
+          brokenCards.map((c) => `・${c.title || "（無標題）"}`).join("\n") +
+          "\n\n仍要繼續上傳雲端備份嗎？",
+      )
+    ) {
+      return;
+    }
     const modeNow = getCloudAuthMode();
     if (modeNow === "oauth") {
       if (!getGoogleAuthState().signedIn) {
@@ -578,6 +777,12 @@ export function ChecklistModal({
   };
 
   const selectedCard = mode === "edit" ? cards.find((c) => c.id === selectedId) ?? null : null;
+  const selectedRawErrors = useMemo(
+    () => (selectedCard ? validateChecklistCard(selectedCard.title, selectedCard.body).errors : []),
+    [selectedCard],
+  );
+  const rawHasUnshownErrors =
+    mode === "edit" && selectedRawErrors.length > 0 && validationErrors.length === 0;
 
   return (
     <div className="modal" role="dialog" aria-label="Telegram 檢核清單管理">
@@ -701,7 +906,7 @@ export function ChecklistModal({
               ) : (
                 cards.map((card) => {
                   const parsed = parseCardToForm(card);
-                  const errs = validateForm(parsed);
+                  const check = validateChecklistCard(card.title, card.body);
                   const itemCount = extractItemsFromText(parsed.itemsText).length;
                   const active = mode === "edit" && selectedId === card.id;
                   return (
@@ -745,9 +950,17 @@ export function ChecklistModal({
                           移除
                         </button>
                       </div>
-                      <div className="muted" style={{ fontSize: 11, display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <div
+                        className="muted"
+                        style={{ fontSize: 11, display: "flex", gap: 6, flexWrap: "wrap" }}
+                      >
                         {parsed.paused && <span className="facet-badge sync-badge amber">已暫停</span>}
-                        {errs.length > 0 && <span className="facet-badge sync-badge amber">語法異常</span>}
+                        {check.errors.length > 0 && (
+                          <span className="facet-badge sync-badge amber">語法異常</span>
+                        )}
+                        {check.errors.length === 0 && check.warnings.length > 0 && (
+                          <span className="facet-badge">格式提醒</span>
+                        )}
                         <span>{parsed.times || "未設時間"}</span>
                         <span>· {itemCount} 項</span>
                       </div>
@@ -866,24 +1079,83 @@ export function ChecklistModal({
                 }}
               >
                 {validationErrors.map((err, i) => (
-                  <div key={i}>• {err}</div>
+                  <div
+                    key={i}
+                  >
+                    • {err}
+                  </div>
                 ))}
               </div>
             )}
 
-            <div className="modal-actions" style={{ marginTop: "auto", paddingTop: 4 }}>
+            {rawHasUnshownErrors && (
+              <div
+                style={{
+                  border: "1px solid var(--warn, #d97706)",
+                  borderRadius: 6,
+                  padding: "6px 10px",
+                  fontSize: 12,
+                  color: "var(--warn, #f59e0b)",
+                }}
+              >
+                <div>原始卡片內文含以下語法異常（點擊「儲存修改」將自動正規化清理）：</div>
+                {selectedRawErrors.map((err, i) => (
+                  <div
+                    key={i}
+                  >
+                    • {err}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {validationWarnings.length > 0 && (
+              <div
+                className="muted"
+                style={{
+                  padding: "2px 6px",
+                  fontSize: 11.5,
+                  lineHeight: 1.5,
+                }}
+              >
+                {validationWarnings.map((warn, i) => (
+                  <div
+                    key={i}
+                  >
+                    提醒：{warn}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div
+              className="modal-actions"
+              style={{ marginTop: "auto", paddingTop: 4 }}
+            >
               {isDirty && (
-                <span className="muted" style={{ fontSize: 12, marginRight: "auto" }}>
+                <span
+                  className="muted"
+                  style={{ fontSize: 12, marginRight: "auto" }}
+                >
                   尚有未儲存的修改（儲存後請再點右上角「上傳雲端備份」）
                 </span>
               )}
-              <button type="button" onClick={handleRequestClose} disabled={saving || uploading}>
+              <button
+                type="button"
+                onClick={handleRequestClose}
+                disabled={saving || uploading}
+              >
                 關閉
               </button>
               <button
                 type="button"
                 className="primary"
-                disabled={saving || uploading || validationErrors.length > 0 || (mode === "edit" && !isDirty)}
+                disabled={
+                  saving ||
+                  uploading ||
+                  validationErrors.length > 0 ||
+                  (mode === "edit" && !isDirty && !rawHasUnshownErrors)
+                }
                 onClick={() => void handleSave()}
               >
                 {saving
