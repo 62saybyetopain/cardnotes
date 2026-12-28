@@ -1,6 +1,7 @@
 // @depends-on ./ChecklistModal.tsx (ChecklistModal)
 // @depends-on ./SyncModal.tsx (SyncModal)
 // @depends-on ../lib/storage/index.ts (getPreferredDriverType)
+// @depends-on ../api.ts (httpApi.launchPhysio)
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, httpApi } from "../api";
 import { getPreferredDriverType } from "../lib/storage";
@@ -68,6 +69,7 @@ type IconName =
   | "network"
   | "check-square"
   | "cube"
+  | "clipboard"
   | "power";
 
 const FOLDER_PATH = "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z";
@@ -207,6 +209,19 @@ const ICON_SHAPES: Record<IconName, ReactNode> = {
       <line x1="12" y1="22.08" x2="12" y2="12" />
     </>
   ),
+  clipboard: (
+    <>
+      <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+      <rect
+        x="8"
+        y="2"
+        width="8"
+        height="4"
+        rx="1"
+        ry="1"
+      />
+    </>
+  ),
   power: (
     <>
       <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
@@ -251,6 +266,19 @@ const TAG_SORT_LABEL: Record<TagSortMode, string> = {
 };
 // 「近期常用」只統計最近更新的這幾張卡片
 const RECENT_CARD_WINDOW = 30;
+const PHYSIO_URL_KEY = "cardboard:physio-url";
+
+function parseHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
 
 export function LeftPanel(p: Props) {
   const [moving, setMoving] = useState<Tag | null>(null);
@@ -260,6 +288,7 @@ export function LeftPanel(p: Props) {
   const [cleanup, setCleanup] = useState<CleanupResult | null>(null);
   const [cleaning, setCleaning] = useState(false);
   const [shuttingDown, setShuttingDown] = useState(false);
+  const [launchingPhysio, setLaunchingPhysio] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
   const [checklistOpen, setChecklistOpen] = useState(false);
   const [tagQuery, setTagQuery] = useState("");
@@ -634,6 +663,95 @@ export function LeftPanel(p: Props) {
         setCleaning(false);
       }
     }, "清理孤兒媒體失敗");
+
+  const readPhysioUrl = (): string => {
+    try {
+      return parseHttpUrl(localStorage.getItem(PHYSIO_URL_KEY) ?? "") ?? "";
+    } catch {
+      return "";
+    }
+  };
+
+  const savePhysioUrl = (url: string | null) => {
+    try {
+      if (url === null) localStorage.removeItem(PHYSIO_URL_KEY);
+      else localStorage.setItem(PHYSIO_URL_KEY, url);
+    } catch (e) {
+      p.report(e, "儲存個案管理系統網址失敗");
+    }
+  };
+
+  const editPhysioUrl = () => {
+    const current = readPhysioUrl();
+    const raw = window.prompt("輸入個案管理系統網址（留空可清除）", current);
+    if (raw === null) return;
+    if (!raw.trim()) {
+      savePhysioUrl(null);
+      return;
+    }
+    const parsed = parseHttpUrl(raw);
+    if (!parsed) {
+      p.report(new Error("請輸入以 http:// 或 https:// 開頭的有效網址"), "設定個案管理系統網址失敗");
+      return;
+    }
+    savePhysioUrl(parsed);
+  };
+
+  const openPhysio = async () => {
+    if (isDexie) {
+      let url = readPhysioUrl();
+      if (!url) {
+        const raw = window.prompt("請輸入個案管理系統網址（例如 GitHub Pages 或 Netlify 網址）", "");
+        if (raw === null) return;
+        const parsed = parseHttpUrl(raw);
+        if (!parsed) {
+          p.report(new Error("請輸入以 http:// 或 https:// 開頭的有效網址"), "開啟個案管理系統失敗");
+          return;
+        }
+        savePhysioUrl(parsed);
+        url = parsed;
+      }
+      const win = window.open(url, "cardnote-physio");
+      if (!win) {
+        p.report(new Error("瀏覽器已封鎖彈出式視窗，請允許此網站開啟新分頁"), "開啟個案管理系統失敗");
+      }
+      return;
+    }
+
+    if (launchingPhysio) return;
+    const win = window.open("", "cardnote-physio");
+    let isBlank = false;
+    if (win) {
+      try {
+        isBlank = win.location.href === "about:blank";
+        if (isBlank && win.document?.body) {
+          win.document.title = "正在啟動個案管理系統…";
+          win.document.body.textContent = "正在啟動個案管理系統，請稍候…";
+        }
+      } catch {
+        isBlank = false;
+      }
+    }
+
+    setLaunchingPhysio(true);
+    try {
+      const res = await httpApi.launchPhysio();
+      if (!win || win.closed) {
+        const fallback = window.open(res.url, "cardnote-physio");
+        if (!fallback) {
+          p.report(new Error(`服務已啟動，但瀏覽器封鎖新分頁，請手動開啟 ${res.url}`), "開啟個案管理系統");
+        }
+      } else {
+        if (isBlank) win.location.href = res.url;
+        win.focus();
+      }
+    } catch (e) {
+      if (win && !win.closed && isBlank) win.close();
+      p.report(e, "啟動個案管理系統失敗");
+    } finally {
+      setLaunchingPhysio(false);
+    }
+  };
 
   return (
     <nav className="left" aria-label="路徑與功能">
@@ -1339,6 +1457,29 @@ export function LeftPanel(p: Props) {
           >
             <Icon name="plus"/> 匯入考卷
           </button>
+        </div>
+        <div className="row nav-row">
+          <button
+            type="button"
+            className="label"
+            disabled={launchingPhysio}
+            onClick={() => void openPhysio()}
+            title={isDexie ? "開啟個案管理系統（首次點擊設定網址）" : "按需啟動本機個案管理系統並開啟分頁"}
+          >
+            <Icon name="clipboard"/> {launchingPhysio ? "正在啟動個案管理系統…" : "個案管理系統"}
+          </button>
+          {isDexie && (
+            <span className="actions">
+              <button
+                type="button"
+                onClick={editPhysioUrl}
+                aria-label="設定個案管理系統網址"
+                title="設定個案管理系統網址"
+              >
+                <Icon name="pencil" size={12}/>
+              </button>
+            </span>
+          )}
         </div>
       </details>
 

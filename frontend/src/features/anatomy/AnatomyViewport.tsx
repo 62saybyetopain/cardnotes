@@ -70,6 +70,15 @@ import {
   updateReferredPainUniforms,
 } from './anatomyPinVisuals';
 import { clearCunRulerGroup, rebuildCunRulerGroup } from './anatomyCunRuler';
+import {
+  SKIN_BRONZE_LOOK,
+  attachSkinEnvMap,
+  createLoincloth,
+  createSkinEnvMap,
+  isSkinBronze,
+  isSkinBronzeVisible,
+  toSkinOpacity,
+} from './anatomySkinAppearance';
 
 interface AnatomyViewportProps {
   readonly parentLayerVisibility: Readonly<Record<AnatomyLayerId, boolean>>;
@@ -220,14 +229,14 @@ function resolveAnatomicalStyle(
 
   if (subLayerId === AnatomySubLayerId.SKIN) {
     return {
-      colorHex: 0xc2b0a0,
-      roughness: 0.65,
-      metalness: 0.03,
+      colorHex: 0xd2a18a,
+      roughness: 0.55,
+      metalness: 0,
       baseOpacityFactor: 1.0,
       emissiveHex: 0x000000,
       emissiveIntensity: 0,
-      lightnessJitter: 0.015,
-      hueJitter: 0.004,
+      lightnessJitter: 0,
+      hueJitter: 0,
       renderOrder: 50,
       polygonOffset: true,
     };
@@ -993,7 +1002,11 @@ function syncSubLayerAppearance(
     } else {
       node.userData.isSequenceMember = false;
       const isSubVisible = subLayerVisibility[subLayerId];
-      const subOpacity = Math.max(0, Math.min(1, subLayerOpacities[subLayerId]));
+      const sliderValue = subLayerOpacities[subLayerId];
+      const subOpacity =
+        subLayerId === AnatomySubLayerId.SKIN
+          ? toSkinOpacity(sliderValue)
+          : Math.max(0, Math.min(1, sliderValue));
       const baseFactor =
         typeof node.userData.baseOpacityFactor === 'number'
           ? node.userData.baseOpacityFactor
@@ -1018,6 +1031,15 @@ function syncSubLayerAppearance(
     node.material.depthWrite = !shouldBeTransparent;
     if (subLayerId === AnatomySubLayerId.SKIN) {
       node.renderOrder = shouldBeTransparent ? 50 : 40;
+      const isBronze = isSkinBronze(subLayerOpacities[subLayerId]);
+      const look = isBronze
+        ? SKIN_BRONZE_LOOK
+        : resolveAnatomicalStyle(subLayerId, node.name, ColorMode.ANATOMICAL);
+      node.material.color.setHex(look.colorHex);
+      node.material.roughness = look.roughness;
+      node.material.metalness = look.metalness;
+      node.material.envMapIntensity = isBronze ? 1 : 0;
+      node.material.side = shouldBeTransparent ? THREE.FrontSide : THREE.DoubleSide;
     }
     if (transparencyChanged) {
       node.material.needsUpdate = true;
@@ -1584,6 +1606,8 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
   const selectedMeshRef = useRef<THREE.Mesh | null>(null);
   const cameraTransitionRef = useRef<CameraPose | null>(null);
   const requestRenderRef = useRef<() => void>(() => {});
+  const skinEnvRef = useRef<THREE.WebGLRenderTarget | null>(null);
+  const loinclothRef = useRef<THREE.Group | null>(null);
   const lastHoverKeyRef = useRef<string>('');
   const lastCunComputedKeyRef = useRef<string>('');
 
@@ -1773,6 +1797,7 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
     const fillLight = new THREE.DirectionalLight(0xcbd5e1, 0.4);
     fillLight.position.set(0, -1.0, 2.2);
     scene.add(hemiLight, keyLight, rimLight, fillLight);
+    skinEnvRef.current = createSkinEnvMap(renderer);
 
     const modelRoot = new THREE.Group();
     modelRoot.name = 'AnatomyModelRoot';
@@ -2693,6 +2718,12 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
       }
       loadedLayersMap.clear();
       loadingLayersSet.clear();
+      if (loinclothRef.current !== null) {
+        disposeObject3D(loinclothRef.current);
+        loinclothRef.current = null;
+      }
+      skinEnvRef.current?.dispose();
+      skinEnvRef.current = null;
 
       clearSequencePathGroup(sequencePathGroup);
       sequencePathGroupRef.current = null;
@@ -2822,6 +2853,17 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
           layerGroup.name = `Layer_${config.id}`;
           layerGroup.userData.anatomyLayerId = config.id;
           prepareLoadedLayerMeshes(config.id, layerGroup, gltf.parser, colorModeRef.current);
+          if (config.id === AnatomyLayerId.SKIN && skinEnvRef.current !== null) {
+            attachSkinEnvMap(layerGroup, skinEnvRef.current.texture);
+            const loincloth = createLoincloth(layerGroup, skinEnvRef.current.texture);
+            loincloth.visible = isSkinBronzeVisible(
+              parentLayerVisibilityRef.current,
+              subLayerVisibilityRef.current,
+              subLayerOpacitiesRef.current,
+            );
+            modelRootRef.current.add(loincloth);
+            loinclothRef.current = loincloth;
+          }
           if (activeSequenceRef.current !== null && isSequenceControlledLayer(config.id)) {
             recolorLayerMeshes(
               config.id,
@@ -2993,6 +3035,18 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
     }
     requestRenderRef.current();
   }, [subLayerVisibility, subLayerOpacities, hiddenMeshNames]);
+
+  useEffect(() => {
+    if (loinclothRef.current === null) {
+      return;
+    }
+    loinclothRef.current.visible = isSkinBronzeVisible(
+      parentLayerVisibility,
+      subLayerVisibility,
+      subLayerOpacities,
+    );
+    requestRenderRef.current();
+  }, [parentLayerVisibility, subLayerVisibility, subLayerOpacities]);
 
   // 5b. CC 點位新增／移動／刪除時，依已標註點位重建序列導引線
   useEffect(() => {
