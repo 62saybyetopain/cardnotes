@@ -245,10 +245,11 @@ const uid=()=>Math.random().toString(36).slice(2,9);
 // 原因：原寫法直接刪掉 <sub>/<sup>，41₁₆ 變成「4116」；數字轉成 Unicode 上下標，其他內容以 _()、^() 保留，才不會悄悄改變題意。
 const SUBD='₀₁₂₃₄₅₆₇₈₉',SUPD='⁰¹²³⁴⁵⁶⁷⁸⁹';
 const nrm=s=>String(s).normalize('NFC').replace(/[\u2E80-\u2FDF]/g,c=>c.normalize('NFKC'))
-  .replace(/<sub>([^<]*)<\/sub>/gi,(m,t)=>/^\d+$/.test(t)?[...t].map(d=>SUBD[d]).join(''):'_('+t+')')
+  // 原因：真正的下標一定緊貼底字（H<sub>2</sub>、V<sub>max</sub>）；前面是空白或句點的非數字「下標」是 MinerU 誤判的一般文字。
+  .replace(/<sub>([^<]*)<\/sub>/gi,(m,t,i,str)=>/^\d+$/.test(t)?[...t].map(d=>SUBD[d]).join(''):/[A-Za-z0-9)\]}]/.test(str[i-1]||'')?'_('+t+')':t)
   .replace(/<sup>([^<]*)<\/sup>/gi,(m,t)=>/^\d+$/.test(t)?[...t].map(d=>SUPD[d]).join(''):'^('+t+')')
   .replace(/<\/?(?:sub|sup)>/gi,'');
-const jn=(a,b)=>/[A-Za-z0-9]$/.test(a)&&/^[A-Za-z0-9]/.test(b)?a+' '+b:a+b;
+const jn=(a,b)=>(/[A-Za-z0-9]$/.test(a)&&/^[A-Za-z0-9]/.test(b))||/^______/.test(b)?a+' '+b:a+b;
 const base=s=>String(s||'').split('/').pop();
 // 原因：MinerU 把公式放在 type 為 inline_equation / interline_equation 的 span，content 不帶 $；不包起來，渲染層就認不出邊界。
 const mathSpan=s=>{
@@ -265,7 +266,13 @@ const lineText=sp=>{
   sp.forEach(s=>{
     const c=s.content||'';
     if(/inline_equation/i.test(s.type||'')&&c.trim()&&c.trim()[0]!=='$')eq=eq===null?c:eq+' '+c;
-    else{fl();o.push(mathSpan(s))}
+    else{
+      fl();
+      // 原因：填空的底線 MinerU 不會輸出，只在同一行兩段英文之間留下大空隙。
+      const p=sp[sp.indexOf(s)-1];
+      if(p&&p.type==='text'&&s.type==='text'&&p.bbox&&s.bbox&&s.bbox[0]-p.bbox[2]>30&&/[A-Za-z,)'’]\s*$/.test(p.content||'')&&/^\s*[A-Za-z]/.test(c))o.push(' ______ ');
+      o.push(mathSpan(s));
+    }
   });
   fl();return o.join('');
 };
@@ -302,7 +309,14 @@ const wrapBareLatex=str=>{
 };
 // 原因：公式的圖檔（image_path）與 LaTeX 文字是同一個東西；記下這些圖檔的 ID，補圖面板就不會把它們當成漏掉的圖。
 const eqImgIds=(j,pre)=>{const r=[];const w=b=>{(b.lines||[]).forEach(l=>(l.spans||[]).forEach(s=>{if(/equation/i.test(s.type||'')&&s.image_path)r.push(pre+'__'+base(s.image_path))}));(b.blocks||[]).forEach(w)};(j.pdf_info||[]).forEach(pg=>(pg.para_blocks||[]).forEach(w));return r};
-const linesOf=b=>b.lines?b.lines.map(l=>nrm(lineText(l.spans||[]))):(b.blocks||[]).flatMap(linesOf);
+const linesOf=b=>{
+  if(!b.lines)return(b.blocks||[]).flatMap(linesOf);
+  const out=b.lines.map(l=>nrm(lineText(l.spans||[])));
+  // 原因：空格剛好落在折行處時，下一行的起點會比其他續行縮進很多。
+  const ref=Math.min(...b.lines.slice(1).map(l=>l.bbox?l.bbox[0]:Infinity));
+  b.lines.forEach((l,i)=>{if(i&&l.bbox&&l.bbox[0]-ref>40&&/[A-Za-z,)'’]\s*$/.test(out[i-1])&&/^[a-z]/.test(out[i]))out[i]='______ '+out[i]});
+  return out;
+};
 const spansOf=b=>[...(b.lines||[]).flatMap(l=>l.spans||[]),...(b.blocks||[]).flatMap(spansOf)];
 const po=(p,q)=>(p.passages||[]).find(x=>x.id===q.pid);
 
@@ -324,7 +338,7 @@ function fromMineru(j, scopePrefix){
         });
       });
     }else if(b.type==='code')out.push({t:'code',v:linesOf(b).join('\n')});
-    else out.push({t:'text',ls:linesOf(b)});
+    else out.push({t:'text',ls:linesOf(b),x0:b.bbox&&b.bbox[0]});
   })});
   return out;
 }
@@ -377,6 +391,18 @@ function splitOpts(s){
   }
   return{stem:s.trim(),opts:[]};
 }
+// 原因：選項排在表格裡的題目（列首是「25.」）原本切不出來；每一列都符合格式才轉成文字，一般資料表不受影響。
+const tableLines=h=>{
+  const out=[];
+  for(const r of String(h||'').match(/<tr[^>]*>[\s\S]*?<\/tr>/gi)||[]){
+    const c=[...r.matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)].map(m=>nrm(m[1].replace(/<(?!\/?su[bp]>)[^>]*>/g,'')).trim());
+    const head=c[0]||'',rest=c.slice(1).filter(Boolean).join(' ');
+    if(/^\d{1,3}\s*[.．、]$/.test(head))out.push(head+' '+rest);
+    else if(!head&&out.length&&/^[(（][A-H][)）]/.test(rest))out[out.length-1]+=' '+rest;
+    else return null;
+  }
+  return out.length&&out.every(l=>/[(（]A[)）][\s\S]*[(（]B[)）]/.test(l))?out:null;
+};
 function assemble(blocks,keyText){
   const qs=[],ps=[],kh=[],kl=[],exs=[];let cur=null,pc=null,last=0,inKey=false,inNotice=false,ex=null,exLast=0,pre=null;
   // 原因：非選擇題、詳解區的非選擇題答案、題組前導內容各需要獨立的暫存，不能再混進 cur／ex。
@@ -389,6 +415,7 @@ function assemble(blocks,keyText){
     if(b.t==='code'&&inKey)b={t:'text',ls:b.v.split('\n'),cz:1};
     // 原因：換頁標記只在「詳解編號缺漏」時用來判斷從哪裡切開，不屬於任何題目內容。
     if(b.t==='brk'){if(inKey&&ex&&ex.blocks.length){ex.cuts.push(ex.blocks.length);ex.fresh=true}continue}
+    if(b.t==='tbl'&&(inKey||!inNM)){const ls=tableLines(b.html);if(ls)b={t:'text',ls}}
     if(b.t!=='text'){
       if(inKey){
         // 原因：詳解區的表格可能是答案表（要讀答案），也可能是詳解裡的算式表（要留給該題詳解）；讀得出答案才當答案表。
@@ -421,9 +448,14 @@ function assemble(blocks,keyText){
           // 原因：前導內容只在「下一題是題組首題」時歸給它；其他情況原樣接回前一題，維持舊行為。
           const gs=ps.some(x=>x.from===+hm[1]),ld=L.blocks;L.blocks=[];
           if(ld.length&&!gs&&ex)ex.blocks.push(...ld);
-          ex={no:+hm[1],blocks:[],cuts:[],fresh:false};if(ld.length&&gs)ex.lead=ld;exs.push(ex);exLast=ex.no;
+          ex={no:+hm[1],x0:b.x0,blocks:[],cuts:[],fresh:false};if(ld.length&&gs)ex.lead=ld;exs.push(ex);exLast=ex.no;
           if(hm[2].trim())ex.blocks.push({t:'text',v:hm[2].trim()});
           continue;
+        }
+        // 原因：版面上，題組翻譯與題號左緣對齊，題目自己的選項解析則向內縮；只靠「看到 (D)」會切錯。
+        if(f&&ps.length&&ex&&ex.no>0&&b.x0!=null&&ex.x0!=null){
+          if(Math.abs(b.x0-ex.x0)<=12)ex.closed=true;
+          else if(b.x0-ex.x0>15&&!L.blocks.length&&/^[(（][A-D][)）]/.test(s))ex.closed=false;
         }
         if(ex){
           if(ex.closed&&ex.no>0)push(L,s,!f&&!/^(?:[(（](?:[A-Ha-h]|\d{1,2})[)）]|[A-Ha-h]\s*[.、．)）]|【)/.test(s));
@@ -455,6 +487,8 @@ function assemble(blocks,keyText){
       // 原因：MinerU 會把題幹與選項併成同一行（中間含 \n），(.*) 不跨行會讓整題認不出來；改用 [\s\S]* 讓換行也算題目內容。
       m=s.match(/^(\d{1,3})\s*[.．、](?!\d)\s*([\s\S]*)$/);
       const hasOpt=q=>q&&splitOpts(q.blocks.filter(b=>b.t==='text').map(b=>b.v).join('\n')).opts.length>=2;
+      // 原因：克漏字短文折行後，行首的「21. robotics」是空格編號，不是新的一題。
+      if(m&&pc&&!cur&&+m[1]>=pc.from&&+m[1]<=pc.to&&/^(?:[a-z]+[\s,]|,)/.test(m[2])&&splitOpts(b.ls.join('\n')).opts.length<2)m=null;
       if(m&&((+m[1]===1)||(+m[1]>last&&(+m[1]<=last+3||(f&&splitOpts(b.ls.join('\n')).opts.length>=2))&&(!cur||last===0||hasOpt(cur)||!/^\d+\s*[.．、]/.test(m[2]))))){
         last=+m[1];cur={no:last,blocks:[{t:'text',v:m[2]}]};
         if(pc&&last>pc.to)pc=null;

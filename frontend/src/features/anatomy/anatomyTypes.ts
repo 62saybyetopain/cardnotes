@@ -406,7 +406,7 @@ export type AnatomySelection =
     };
 
 export const ANATOMY_LAYER_CONFIGS: readonly AnatomyLayerConfig[] = [
-  { id: AnatomyLayerId.SKIN, label: '外觀表皮', modelUrl: '/models/anatomy/skin.glb' },
+  { id: AnatomyLayerId.SKIN, label: '外觀表皮', modelUrl: '/models/anatomy/skin_merged.glb' },
   { id: AnatomyLayerId.SKELETON, label: '骨骼系統', modelUrl: '/models/anatomy/skeleton.glb' },
   { id: AnatomyLayerId.MUSCLES, label: '肌肉系統', modelUrl: '/models/anatomy/muscles.glb' },
   { id: AnatomyLayerId.LIGAMENTS, label: '韌帶與筋膜', modelUrl: '/models/anatomy/ligaments.glb' },

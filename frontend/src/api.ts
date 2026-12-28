@@ -435,6 +435,7 @@ export const httpApi = {
     default_name?: string;
   }) => request<{ cancelled: boolean; path: string | null }>("POST", "/system/pick-file", body),
   shutdownServer: () => request<{ shutting_down: boolean }>("POST", "/system/shutdown"),
+  launchPhysio: () => request<{ url: string; started: boolean }>("POST", "/system/launch-physio"),
   // relations
   listRelationPatterns: () => request<{ patterns: RelationPattern[] }>("GET", "/relation-patterns"),
   createRelationPattern: (body: RelationPatternCreate) =>
