@@ -32,6 +32,8 @@ interface Props {
   dailyOpen?: boolean;
   onOpenMindmap?(): void;
   mindmapOpen?: boolean;
+  onOpenSketch?(): void;
+  sketchOpen?: boolean;
   onOpenGraph?(): void;
   graphOpen?: boolean;
   onOpenAnatomy?(): void;
@@ -269,11 +271,19 @@ export function LeftPanel(p: Props) {
   const [sortMode, setSortMode] = useState<TagSortMode>("default");
   const [recentCards, setRecentCards] = useState<CardSummary[]>([]);
   const [deletingBoardId, setDeletingBoardId] = useState<string | null>(null);
+  const [transferDraft, setTransferDraft] = useState<BoardSummary | null>(null);
+  const [transferTargetId, setTransferTargetId] = useState<string>("");
+  const [transferDeleteSource, setTransferDeleteSource] = useState<boolean>(true);
+  const [transferring, setTransferring] = useState<boolean>(false);
   const [archived, setArchived] = useState<ArchivedQuestion[]>([]);
   const [dragBoardId, setDragBoardId] = useState<string | null>(null);
   const [dropBoardId, setDropBoardId] = useState<string | null>(null);
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const isDexie = getPreferredDriverType() === "dexie";
+
+  const regularBoards = useMemo(() => p.boards.filter((b) => b.kind !== "sketch"), [p.boards]);
+  const sketchDrafts = useMemo(() => p.boards.filter((b) => b.kind === "sketch"), [p.boards]);
+  const transferableTargets = useMemo(() => regularBoards.filter((b) => !b.question?.archived_at), [regularBoards]);
 
   const hasNativeCount = useMemo(
     () => p.tags.some((t) => typeof (t as Tag & { card_count?: unknown }).card_count === "number"),
@@ -658,10 +668,10 @@ export function LeftPanel(p: Props) {
             <Icon name="plus" size={12} />
           </button>
         </div>
-        {p.boards.length === 0 && <div className="muted pad">還沒有白板</div>}
+        {regularBoards.length === 0 && <div className="muted pad">還沒有白板</div>}
         {isDexie && (
           <BoardTree
-            boards={p.boards}
+            boards={regularBoards}
             boardId={p.boardId}
             onOpen={p.onSelectBoard}
             onRename={(b) => void renameBoard(b)}
@@ -670,8 +680,8 @@ export function LeftPanel(p: Props) {
         )}
         {!isDexie && (
           <ul className="plain">
-            {/* 只列一般白板；問題白板從母白板進入，不在這裡平鋪 */}
-            {p.boards
+            {/* 只列一般白板；問題白板從母白板進入，自由心智圖草稿另列於下方 */}
+            {regularBoards
               .filter((b) => !b.question)
               .map((b) => (
                 <li
@@ -742,6 +752,125 @@ export function LeftPanel(p: Props) {
         )}
       </section>
 
+      {!isDexie && sketchDrafts.length > 0 && (
+        <section>
+          <div className="section-head">
+            <h3>待轉入心智圖草稿</h3>
+            <span className="count">{sketchDrafts.length}</span>
+          </div>
+          {sketchDrafts.map((d) => (
+            <div key={d.id} className="sketch-draft-row">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                <strong style={{ fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {d.name}
+                </strong>
+                <span className="muted" style={{ fontSize: 11, flexShrink: 0 }}>
+                  {d.sketch_node_count ?? 0}格
+                </span>
+              </div>
+              <div className="sketch-draft-actions">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTransferDraft(d);
+                    setTransferTargetId(transferableTargets.find((b) => !b.question)?.id ?? transferableTargets[0]?.id ?? "");
+                    setTransferDeleteSource(true);
+                  }}
+                >
+                  轉入白板
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!window.confirm(`確定將草稿「${d.name}」升格為正式白板嗎？`)) return;
+                    void run(async () => {
+                      await api.transferSketch(d.id, { mode: "promote" });
+                      await p.onBoardsChanged();
+                      p.onSelectBoard(d.id);
+                    }, "升格草稿失敗");
+                  }}
+                >
+                  升格白板
+                </button>
+                {p.onOpenSketch && (
+                  <button type="button" onClick={p.onOpenSketch}>
+                    倉庫
+                  </button>
+                )}
+                <button type="button" onClick={() => void deleteBoard(d)} title="刪除草稿">
+                  ✕
+                </button>
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
+
+      {transferDraft && (
+        <div className="modal" role="dialog" aria-label="轉入心智圖草稿至白板">
+          <div className="modal-card" style={{ maxWidth: 420 }}>
+            <h4>將「{transferDraft.name}」轉入白板</h4>
+            <p className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+              草稿中的分支格、連線、分組框與便利貼會整體移至目標白板下方空位，不會覆蓋既有卡片。
+            </p>
+            <label style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 10, fontSize: 13 }}>
+              <span>選擇目標白板：</span>
+              <select
+                value={transferTargetId}
+                onChange={(e) => setTransferTargetId(e.target.value)}
+                disabled={transferring}
+              >
+                {transferableTargets.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, marginTop: 10, fontSize: 12 }}>
+              <input
+                type="checkbox"
+                checked={transferDeleteSource}
+                onChange={(e) => setTransferDeleteSource(e.target.checked)}
+                disabled={transferring}
+              />
+              轉入後刪除原本的空草稿
+            </label>
+            <div className="modal-actions" style={{ marginTop: 14 }}>
+              <button type="button" onClick={() => setTransferDraft(null)} disabled={transferring}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={transferring || !transferTargetId}
+                onClick={() => {
+                  if (!transferTargetId) return;
+                  setTransferring(true);
+                  void run(async () => {
+                    try {
+                      await api.transferSketch(transferDraft.id, {
+                        mode: "transfer",
+                        target_board_id: transferTargetId,
+                        delete_source: transferDeleteSource,
+                      });
+                      const target = transferTargetId;
+                      setTransferDraft(null);
+                      await p.onBoardsChanged();
+                      p.onSelectBoard(target);
+                    } finally {
+                      setTransferring(false);
+                    }
+                  }, "轉入白板失敗");
+                }}
+              >
+                {transferring ? "轉入中…" : "確認轉入"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {archived.length > 0 && (
         <details>
           <summary>已封存的問題（{archived.length}）</summary>
@@ -804,21 +933,35 @@ export function LeftPanel(p: Props) {
         </div>
       </section>
 
-      {isDexie && p.onOpenMindmap && (
+      {isDexie && (p.onOpenMindmap || p.onOpenSketch) && (
         <section>
           <div className="section-head">
             <h3>心智圖</h3>
           </div>
-          <div className={`row nav-row${p.mindmapOpen ? " on" : ""}`}>
-            <button
-              type="button"
-              className="label"
-              onClick={p.onOpenMindmap}
-              title="心智圖總覽與階層畫布"
-            >
-              <Icon name="mindmap"/> 心智圖
-            </button>
-          </div>
+          {p.onOpenMindmap && (
+            <div className={`row nav-row${p.mindmapOpen ? " on" : ""}`}>
+              <button
+                type="button"
+                className="label"
+                onClick={p.onOpenMindmap}
+                title="心智圖總覽與階層畫布"
+              >
+                <Icon name="mindmap"/> 心智圖
+              </button>
+            </div>
+          )}
+          {p.onOpenSketch && (
+            <div className={`row nav-row${p.sketchOpen ? " on" : ""}`}>
+              <button
+                type="button"
+                className="label"
+                onClick={p.onOpenSketch}
+                title="自由心智圖倉庫（可新建草稿並同步回電腦端白板）"
+              >
+                <Icon name="network"/> 自由心智圖
+              </button>
+            </div>
+          )}
         </section>
       )}
 

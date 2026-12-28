@@ -252,6 +252,98 @@ export interface BoardNote {
   created_at?: string;
 }
 
+// 白板／自由心智圖草稿容器類型（必須等於後端 schemas.BoardKind）
+export type BoardKind = "board" | "sketch";
+
+// 頭腦風暴分支格與視覺連線（獨立於靈感筆記 boardNote 與語意 links；值必須等於後端 schemas.py）
+export type SketchNodeRole = "idea" | "goal" | "action" | "question" | "risk" | "decision" | "junction";
+export type SketchNodeStyle = "box" | "minimal";
+export type SketchEndpointKind = "sketch" | "card" | "group";
+export type SketchLineStyle = "smoothstep" | "straight" | "bezier";
+
+export const SKETCH_TEXT_MAX = 1000;
+export const SKETCH_LABEL_MAX = 80;
+export const SKETCH_DEFAULT_W = 180;
+export const SKETCH_DEFAULT_H = 56;
+export const SKETCH_JUNCTION_SIZE = 14;
+export const SKETCH_COLORS = ["slate", "blue", "green", "amber", "purple", "rose"] as const;
+
+export const SKETCH_ROLE_ORDER: readonly Exclude<SketchNodeRole, "junction">[] = [
+  "idea",
+  "goal",
+  "action",
+  "question",
+  "risk",
+  "decision",
+];
+
+export const SKETCH_ROLE_META: Record<
+  SketchNodeRole,
+  { label: string; short: string; icon: string; defaultColor: string; accent: string }
+> = {
+  idea: { label: "想法", short: "想法", icon: "💡", defaultColor: "slate", accent: "#64748b" },
+  goal: { label: "目標", short: "目標", icon: "🎯", defaultColor: "blue", accent: "#3b82f6" },
+  action: { label: "行動待辦", short: "行動", icon: "☑", defaultColor: "green", accent: "#10b981" },
+  question: { label: "疑問", short: "疑問", icon: "❓", defaultColor: "purple", accent: "#8b5cf6" },
+  risk: { label: "風險", short: "風險", icon: "⚠", defaultColor: "rose", accent: "#f43f5e" },
+  decision: { label: "決策", short: "決策", icon: "◆", defaultColor: "amber", accent: "#f59e0b" },
+  junction: { label: "匯流點", short: "", icon: "", defaultColor: "slate", accent: "#64748b" },
+};
+
+export const SKETCH_LINE_STYLE_LABELS: Record<SketchLineStyle, string> = {
+  smoothstep: "折線",
+  straight: "直線",
+  bezier: "曲線",
+};
+
+export interface BoardSketchNode {
+  id: string;
+  board_id: string;
+  text: string;
+  role: SketchNodeRole;
+  style: SketchNodeStyle;
+  color: string;
+  done: 0 | 1;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BoardSketchEdge {
+  id: string;
+  board_id: string;
+  source_kind: SketchEndpointKind;
+  source_id: string;
+  target_kind: SketchEndpointKind;
+  target_id: string;
+  line_style: SketchLineStyle;
+  label: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BoardSketchBranchResult {
+  junction: BoardSketchNode;
+  child: BoardSketchNode;
+  edge_updated: BoardSketchEdge;
+  edges_created: BoardSketchEdge[];
+}
+
+export interface BoardSketchTransferResult {
+  transferred: boolean;
+  mode: "transfer" | "promote";
+  target_board_id: string;
+  moved_nodes: number;
+  moved_edges: number;
+  moved_groups: number;
+  moved_notes: number;
+  dropped_edges: number;
+  source_deleted: boolean;
+}
+
 // 白板圖片（僅電腦端）：圖檔在媒體庫，這裡只存 media_id＋位置＋大小＋裁切。
 // 裁切是相對原圖的 0–1 比例（非破壞式）：w／h 是「裁切後」的顯示大小，其長寬比必須等於裁切區域的長寬比。
 // 欄位必須等於後端 db.py::BOARD_IMAGES_DDL
@@ -465,8 +557,11 @@ export interface QuestionRelationEdge {
 export interface BoardSummary {
   id: string;
   name: string;
+  kind?: BoardKind;
   mindmap_title?: string;
   card_count: number;
+  sketch_node_count?: number;
+  sketch_edge_count?: number;
   question?: BoardQuestion | null;
 }
 // 白板自己擁有、刪除時會隨白板消失的內容；卡片與文獻本體不在其中
@@ -477,6 +572,8 @@ export interface BoardContents {
   notes: number; // 靈感筆記（文字會消失）
   groups: number;
   mind_nodes: number; // 心智圖節點
+  sketch_nodes?: number;
+  sketch_edges?: number;
 }
 export interface BoardDeletePreview {
   id: string;
@@ -551,6 +648,7 @@ export interface BoardRecommendations {
 export interface BoardData {
   id: string;
   name: string;
+  kind?: BoardKind;
   mindmap_title?: string;
   question?: BoardQuestion | null; // 一般白板沒有；Dexie 也沒有
   questions?: BoardQuestionNode[]; // 這塊白板畫布上的子問題節點（不含已封存）
@@ -558,6 +656,8 @@ export interface BoardData {
   links: BoardLink[];
   groups?: BoardGroup[];
   notes?: BoardNote[];
+  sketch_nodes?: BoardSketchNode[];
+  sketch_edges?: BoardSketchEdge[];
   literatures?: BoardLiterature[]; // Dexie 沒有文獻，不會有此欄
   images?: BoardImage[]; // Dexie 沒有圖片，不會有此欄
   image_links?: BoardImageLink[];
@@ -605,7 +705,7 @@ export interface SyncPackage {
   tags: Tag[];
   card_tags: { card_id: string; tag_id: string }[];
   links: BoardLink[];
-  boards: { id: string; name: string; mindmap_title?: string }[];
+  boards: { id: string; name: string; kind?: BoardKind; mindmap_title?: string }[];
   // z＝疊放順序，僅電腦端匯出會帶；沒有 z＝iPad 封包或舊備份，覆蓋時沿用本機同一張卡在同一塊白板上的 z（iPad 無法調整 z，匯出不帶）
   board_cards: { board_id: string; card_id: string; x?: number; y?: number; w?: number; h?: number; z?: number }[];
   board_groups?: BoardGroup[];
@@ -616,6 +716,10 @@ export interface SyncPackage {
   question_relations?: { id: string; board_a: string; board_b: string; relation_type: QuestionRelationType; created_at: string }[];
   // 沒有此欄＝舊版匯出；覆蓋匯入時要保留本機原有的便利貼，不可當成「清空」
   board_notes?: BoardNote[];
+  // 自由心智圖分支格與視覺連線（雙端支援，兩欄必須同進同出）
+  board_sketch_nodes?: BoardSketchNode[];
+  board_sketch_edges?: BoardSketchEdge[];
+  sketch_board_ids?: string[];
   // 白板圖片（僅電腦端）。沒有這兩欄＝舊備份或 iPad 封包，覆蓋時保留本機原有的；兩欄必須同進同出（後端 schemas.SyncPackage 驗證）
   board_images?: BoardImage[];
   board_image_links?: { image_id: string; card_id: string; created_at: string }[];
@@ -869,6 +973,25 @@ export interface SyncCardDiff {
   new_updated_at?: string;
 }
 
+export interface SyncSketchBoardDiff {
+  board_id: string;
+  board_name: string;
+  board_kind: BoardKind;
+  is_new_board: boolean;
+  nodes_added: number;
+  nodes_updated: number;
+  nodes_removed: number;
+  edges_added: number;
+  edges_updated: number;
+  edges_removed: number;
+  groups_changed: number;
+  notes_changed: number;
+  old_version: string;
+  old_updated_at: string;
+  new_updated_at: string;
+  is_newer: boolean;
+}
+
 export interface SyncDiffReport {
   source_device: string;
   exported_at: string;
@@ -889,6 +1012,7 @@ export interface SyncDiffReport {
   mind_nodes_new?: MindNodeSyncItem[];
   mind_nodes_updated?: SyncMindNodeDiff[];
   mindmap_titles_updated?: SyncMindmapTitleDiff[];
+  sketch_boards_updated?: SyncSketchBoardDiff[];
   tombstones_pending?: SyncTombstonePending[];
 }
 
@@ -913,6 +1037,8 @@ export interface SyncApplyRequest {
   mind_node_ids_to_update?: string[];
   mind_node_expected_updated_at?: Record<string, string>;
   mindmap_title_board_ids_to_update?: string[];
+  sketch_board_ids_to_apply?: string[];
+  sketch_expected_versions?: Record<string, string>;
   tombstones_to_apply?: SyncTombstoneItem[];
   package: SyncPackage;
 }
@@ -938,6 +1064,8 @@ export interface SyncApplyResult {
     mind_nodes_added?: number;
     mind_nodes_updated?: number;
     mindmap_titles_updated?: number;
+    sketch_boards_applied?: number;
+    sketch_edges_skipped?: number;
     tombstones_applied?: number;
   };
 }

@@ -22,8 +22,10 @@ import {
   ConnectionMode,
   ControlButton,
   Controls,
+  Handle,
   MarkerType,
   NodeResizer,
+  Position,
   ReactFlow,
   ReactFlowProvider,
   SelectionMode,
@@ -31,6 +33,7 @@ import {
   ViewportPortal,
   type Connection,
   type Edge,
+  type EdgeChange,
   type Node,
   type NodeChange,
   type NodeProps,
@@ -69,10 +72,14 @@ import {
 } from "../lib/layout";
 import { fitGroups, groupAtCenter, GROUP_PAD, GROUP_PAD_TOP, type GroupRect, type MovedGroup } from "../lib/groupFit";
 import { computeMagnetSnap, MAGNET_THRESHOLD_PX, quantizeFromStart, type MagnetGuide } from "../lib/magnet";
+import { normalizeRect, shouldMarqueeSelectGroup, type Rect } from "../lib/selectionRules";
+import { buildSketchTemplate, type SketchTemplateId } from "../lib/sketchTemplates";
 import {
   LINK_STATUS_LABELS,
   RELATION_COLORS,
   RELATION_LABELS,
+  SKETCH_DEFAULT_H,
+  SKETCH_DEFAULT_W,
   type BoardCard,
   type BoardGroup,
   type BoardImage,
@@ -80,9 +87,13 @@ import {
   type BoardLink,
   type BoardLiterature,
   type BoardNote,
+  type BoardSketchEdge,
+  type BoardSketchNode,
   type BoardSummary,
   type LinkStatus,
   type RelationType,
+  type SketchEndpointKind,
+  type SketchLineStyle,
 } from "../types";
 import { isSymmetricRelation } from "../lib/relations";
 import { CardNode, type CardFlowNode } from "./CardNode";
@@ -104,6 +115,8 @@ import {
 import { FloatingEdge } from "./FloatingEdge";
 import { Markdown, notifyCardTitleUpdated } from "./Markdown";
 import { QuestionNode, useBoardQuestions, type QuestionFlowNode } from "./QuestionNode";
+import { SketchEdge, type SketchFlowEdge } from "./SketchEdge";
+import { SketchNode, type SketchDirection, type SketchFlowNode, type SketchNodePatch } from "./SketchNode";
 import {
   IMAGE_MAX_SIDE,
   ImageNode,
@@ -139,17 +152,36 @@ export interface NoteNodeData extends Record<string, unknown> {
   onOpen: (noteId: string) => void;
 }
 export type NoteFlowNode = Node<NoteNodeData, "boardNote">;
-type AnyFlowNode = CardFlowNode | GroupFlowNode | NoteFlowNode | LiteratureFlowNode | QuestionFlowNode | ImageFlowNode;
+type AnyFlowNode =
+  | CardFlowNode
+  | GroupFlowNode
+  | NoteFlowNode
+  | LiteratureFlowNode
+  | QuestionFlowNode
+  | ImageFlowNode
+  | SketchFlowNode;
 type PositionChange = Extract<NodeChange<AnyFlowNode>, { type: "position" }>;
 
 const GROUP_COLORS = ["slate", "blue", "green", "amber", "purple"] as const;
 const MULTI_SELECTION_KEY_CODE = ["Shift", "Control", "Meta"];
 const PAN_ON_DRAG = [0, 1];
-const isValidBoardConnection = (c: Edge | Connection) =>
-  c.source !== c.target &&
-  !c.source?.startsWith("group:") &&
-  !c.target?.startsWith("group:") &&
-  !(c.source?.startsWith("img:") && c.target?.startsWith("img:"));
+const isSketchEndpointAllowed = (id: string) =>
+  id.startsWith("sk:") ||
+  id.startsWith("group:") ||
+  (!id.startsWith("note:") && !id.startsWith("lit:") && !id.startsWith("q:") && !id.startsWith("img:"));
+const isValidBoardConnection = (c: Edge | Connection) => {
+  if (!c.source || !c.target || c.source === c.target) return false;
+  const sSk = c.source.startsWith("sk:");
+  const tSk = c.target.startsWith("sk:");
+  if (sSk || tSk) {
+    return isSketchEndpointAllowed(c.source) && isSketchEndpointAllowed(c.target);
+  }
+  return (
+    !c.source.startsWith("group:") &&
+    !c.target.startsWith("group:") &&
+    !(c.source.startsWith("img:") && c.target.startsWith("img:"))
+  );
+};
 
 // 轉場預覽節點的 id 前綴（見 BoardInner 的轉場 effect）：預覽節點不進 nodes 狀態、不寫資料庫
 const PV_PREFIX = "pv:";
@@ -297,6 +329,10 @@ function SlidersStrokeIcon({ size = 13 }: { size?: number }) {
 function GroupNodeInner({ data, selected }: NodeProps<GroupFlowNode>) {
   return (
     <div className={`group-node color-${data.color || "slate"}${selected ? " selected" : ""}`}>
+      <Handle type="source" id="top" position={Position.Top} className="sketch-handle group-sketch-handle" />
+      <Handle type="source" id="right" position={Position.Right} className="sketch-handle group-sketch-handle" />
+      <Handle type="source" id="bottom" position={Position.Bottom} className="sketch-handle group-sketch-handle" />
+      <Handle type="source" id="left" position={Position.Left} className="sketch-handle group-sketch-handle" />
       <NodeResizer
         minWidth={220}
         minHeight={140}
@@ -520,8 +556,9 @@ const nodeTypes = {
   boardLiterature: LiteratureNode,
   boardQuestion: QuestionNode,
   boardImage: ImageNode,
+  boardSketch: SketchNode,
 };
-const edgeTypes = { floating: FloatingEdge };
+const edgeTypes = { floating: FloatingEdge, sketchEdge: SketchEdge };
 
 export interface BoardHandle {
   addCard(cardId: string): Promise<void>;
@@ -531,6 +568,8 @@ export interface BoardHandle {
   addLink(sourceId: string, targetId: string, extra?: Partial<BoardLink>): void;
   createGroup(): Promise<void>;
   createNote(): Promise<void>;
+  createSketchNode(): Promise<void>;
+  insertSketchTemplate(templateId: SketchTemplateId): Promise<void>;
   updateNote(noteId: string, patch: { text?: string; color?: string }): void;
   addLiterature(litId: string): Promise<boolean>; // true＝文獻已在白板上；false＝沒放上（錯誤已由 Board 提示）
   updateLiterature(litId: string, patch: { title?: string; body?: string; author?: string }): void;
@@ -815,6 +854,12 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
   const [nodes, setNodes] = useState<AnyFlowNode[]>([]);
   const [links, setLinks] = useState<BoardLink[]>([]);
   const [imageLinks, setImageLinks] = useState<BoardImageLink[]>([]); // 圖片—卡片的純視覺連線，與 links（語意連結）完全分開
+  const [sketchEdges, setSketchEdges] = useState<BoardSketchEdge[]>([]); // 頭腦風暴視覺連線，完全獨立於 links
+  const [selectedSketchEdgeIds, setSelectedSketchEdgeIds] = useState<Set<string>>(new Set());
+  const spacePressedRef = useRef(false);
+  const marqueeRef = useRef<{ active: boolean; start: { x: number; y: number }; end: { x: number; y: number } } | null>(null);
+  const lastMarqueeRef = useRef<Rect | null>(null);
+  const lastMarqueeTimerRef = useRef<number | null>(null);
   const [imgLinkConfirm, setImgLinkConfirm] = useState<{ link: BoardImageLink; x: number; y: number } | null>(null); // 待確認移除的圖片連線與浮層位置
   const [editingLink, setEditingLink] = useState<BoardLink | null>(null);
   const [loading, setLoading] = useState(false);
@@ -1747,12 +1792,248 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       await api.deleteBoardGroup(boardId, gid);
       const nodeId = `group:${gid}`;
       setNodes((ns) => ns.filter((n) => n.id !== nodeId));
+      setSketchEdges((ls) =>
+        ls.filter(
+          (e) =>
+            !(e.source_kind === "group" && e.source_id === gid) &&
+            !(e.target_kind === "group" && e.target_id === gid),
+        ),
+      );
       saved.current.delete(nodeId);
     } catch (e) {
       report(e, "刪除分組框失敗");
     }
   };
   const onGroupRemove = useCallback((gid: string) => void removeGroupImpl.current?.(gid), []);
+
+  // ---- 頭腦風暴分支格與視覺連線（完全獨立於語意 links 與靈感筆記） ----
+  const sketchPatchImpl = useRef<((sid: string, patch: SketchNodePatch) => Promise<void>) | undefined>(undefined);
+  sketchPatchImpl.current = async (sid, patch) => {
+    if (!boardId) return;
+    const nodeId = `sk:${sid}`;
+    const prevNode = nodesRef.current.find((n): n is SketchFlowNode => n.id === nodeId && n.type === "boardSketch");
+    if (!prevNode) return;
+    const prevSketch = prevNode.data.sketch;
+    const optimistic: BoardSketchNode = { ...prevSketch, ...patch };
+    setNodes((ns) =>
+      ns.map((n) =>
+        n.id === nodeId && n.type === "boardSketch"
+          ? {
+              ...n,
+              width: optimistic.w,
+              height: optimistic.h,
+              style: { width: optimistic.w, height: optimistic.h },
+              data: { ...n.data, sketch: optimistic },
+            }
+          : n,
+      ),
+    );
+    try {
+      const updated = await api.patchBoardSketchNode(boardId, sid, patch);
+      saved.current.set(nodeId, { x: updated.x, y: updated.y, w: updated.w, h: updated.h });
+      setNodes((ns) =>
+        ns.map((n) =>
+          n.id === nodeId && n.type === "boardSketch"
+            ? {
+                ...n,
+                width: updated.w,
+                height: updated.h,
+                style: { width: updated.w, height: updated.h },
+                data: { ...n.data, sketch: updated },
+              }
+            : n,
+        ),
+      );
+    } catch (e) {
+      setNodes((ns) =>
+        ns.map((n) =>
+          n.id === nodeId && n.type === "boardSketch"
+            ? {
+                ...n,
+                width: prevSketch.w,
+                height: prevSketch.h,
+                style: { width: prevSketch.w, height: prevSketch.h },
+                data: { ...n.data, sketch: prevSketch },
+              }
+            : n,
+        ),
+      );
+      report(e, "更新分支格失敗");
+    }
+  };
+  const onSketchPatch = useCallback((sid: string, patch: SketchNodePatch) => void sketchPatchImpl.current?.(sid, patch), []);
+
+  const sketchDeleteImpl = useRef<((sid: string) => Promise<void>) | undefined>(undefined);
+  sketchDeleteImpl.current = async (sid) => {
+    if (!boardId) return;
+    try {
+      await api.deleteBoardSketchNode(boardId, sid);
+      const nodeId = `sk:${sid}`;
+      setNodes((ns) => ns.filter((n) => n.id !== nodeId));
+      setSketchEdges((ls) =>
+        ls.filter(
+          (e) =>
+            !(e.source_kind === "sketch" && e.source_id === sid) &&
+            !(e.target_kind === "sketch" && e.target_id === sid),
+        ),
+      );
+      saved.current.delete(nodeId);
+    } catch (e) {
+      report(e, "刪除分支格失敗");
+    }
+  };
+  const onSketchDelete = useCallback((sid: string) => void sketchDeleteImpl.current?.(sid), []);
+
+  const sketchAddChildImpl = useRef<((sid: string, dir: SketchDirection) => Promise<void>) | undefined>(undefined);
+  sketchAddChildImpl.current = async (sid, dir) => {
+    if (!boardId) return;
+    const parentNode = nodesRef.current.find((n): n is SketchFlowNode => n.id === `sk:${sid}` && n.type === "boardSketch");
+    if (!parentNode) return;
+    const p = parentNode.data.sketch;
+    const gapX = 240;
+    const gapY = 120;
+    const nx =
+      dir === "right"
+        ? p.x + p.w + gapX * 0.35
+        : dir === "left"
+          ? p.x - SKETCH_DEFAULT_W - gapX * 0.35
+          : p.x + (p.w - SKETCH_DEFAULT_W) / 2;
+    const ny =
+      dir === "bottom"
+        ? p.y + p.h + gapY * 0.65
+        : dir === "top"
+          ? p.y - SKETCH_DEFAULT_H - gapY * 0.65
+          : p.y + (p.h - SKETCH_DEFAULT_H) / 2;
+    try {
+      const child = await api.createBoardSketchNode(boardId, {
+        text: "新分支",
+        role: p.role === "junction" ? "idea" : p.role,
+        style: p.style === "minimal" ? "minimal" : "box",
+        color: p.color || "slate",
+        x: Math.round(nx),
+        y: Math.round(ny),
+        w: SKETCH_DEFAULT_W,
+        h: SKETCH_DEFAULT_H,
+      });
+      const edgeRes = await api.createBoardSketchEdge(boardId, {
+        source_kind: "sketch",
+        source_id: sid,
+        target_kind: "sketch",
+        target_id: child.id,
+        line_style: "smoothstep",
+      });
+      saved.current.set(`sk:${child.id}`, { x: child.x, y: child.y, w: child.w, h: child.h });
+      setNodes((ns) => [
+        ...ns.map((m) => ({ ...m, selected: false })),
+        {
+          id: `sk:${child.id}`,
+          type: "boardSketch",
+          position: { x: child.x, y: child.y },
+          width: child.w,
+          height: child.h,
+          style: { width: child.w, height: child.h },
+          selected: true,
+          data: { sketch: child, onPatch: onSketchPatch, onAddChild: onSketchAddChild, onDelete: onSketchDelete },
+        },
+      ]);
+      setSketchEdges((ls) => (ls.some((e) => e.id === edgeRes.id) ? ls : [...ls, edgeRes]));
+      setSelectedSketchEdgeIds(new Set());
+    } catch (e) {
+      report(e, "新增分支格失敗");
+    }
+  };
+  const onSketchAddChild = useCallback((sid: string, dir: SketchDirection) => void sketchAddChildImpl.current?.(sid, dir), []);
+
+  const toSketchNode = useCallback(
+    (sk: BoardSketchNode): SketchFlowNode => ({
+      id: `sk:${sk.id}`,
+      type: "boardSketch",
+      position: { x: sk.x, y: sk.y },
+      width: sk.w,
+      height: sk.h,
+      style: { width: sk.w, height: sk.h },
+      data: { sketch: sk, onPatch: onSketchPatch, onAddChild: onSketchAddChild, onDelete: onSketchDelete },
+    }),
+    [onSketchAddChild, onSketchDelete, onSketchPatch],
+  );
+
+  const sketchEdgeBranchImpl = useRef<((edgeId: string, x: number, y: number) => Promise<void>) | undefined>(undefined);
+  sketchEdgeBranchImpl.current = async (edgeId, x, y) => {
+    if (!boardId) return;
+    try {
+      const res = await api.branchBoardSketchEdge(boardId, edgeId, {
+        jx: x,
+        jy: y,
+        cx: x - SKETCH_DEFAULT_W / 2,
+        cy: y + 84,
+        text: "新旁支",
+      });
+      saved.current.set(`sk:${res.junction.id}`, {
+        x: res.junction.x,
+        y: res.junction.y,
+        w: res.junction.w,
+        h: res.junction.h,
+      });
+      saved.current.set(`sk:${res.child.id}`, {
+        x: res.child.x,
+        y: res.child.y,
+        w: res.child.w,
+        h: res.child.h,
+      });
+      setNodes((ns) => [
+        ...ns.map((m) => ({ ...m, selected: false })),
+        toSketchNode(res.junction),
+        { ...toSketchNode(res.child), selected: true },
+      ]);
+      setSketchEdges((ls) => [
+        ...ls.map((e) => (e.id === res.edge_updated.id ? res.edge_updated : e)),
+        ...res.edges_created,
+      ]);
+      setSelectedSketchEdgeIds(new Set());
+    } catch (e) {
+      report(e, "從連線分岔失敗");
+    }
+  };
+  const onSketchEdgeBranch = useCallback(
+    (edgeId: string, x: number, y: number) => void sketchEdgeBranchImpl.current?.(edgeId, x, y),
+    [],
+  );
+
+  const sketchEdgePatchImpl = useRef<
+    ((edgeId: string, patch: { line_style?: SketchLineStyle; label?: string }) => Promise<void>) | undefined
+  >(undefined);
+  sketchEdgePatchImpl.current = async (edgeId, patch) => {
+    if (!boardId) return;
+    try {
+      const updated = await api.patchBoardSketchEdge(boardId, edgeId, patch);
+      setSketchEdges((ls) => ls.map((e) => (e.id === edgeId ? updated : e)));
+    } catch (e) {
+      report(e, "更新視覺連線失敗");
+    }
+  };
+  const onSketchEdgePatch = useCallback(
+    (edgeId: string, patch: { line_style?: SketchLineStyle; label?: string }) =>
+      void sketchEdgePatchImpl.current?.(edgeId, patch),
+    [],
+  );
+
+  const sketchEdgeDeleteImpl = useRef<((edgeId: string) => Promise<void>) | undefined>(undefined);
+  sketchEdgeDeleteImpl.current = async (edgeId) => {
+    if (!boardId) return;
+    try {
+      await api.deleteBoardSketchEdge(boardId, edgeId);
+      setSketchEdges((ls) => ls.filter((e) => e.id !== edgeId));
+      setSelectedSketchEdgeIds((prev) => {
+        if (!prev.has(edgeId)) return prev;
+        const next = new Set(prev);
+        next.delete(edgeId);
+        return next;
+      });
+    } catch (e) {
+      report(e, "刪除視覺連線失敗");
+    }
+  };
+  const onSketchEdgeDelete = useCallback((edgeId: string) => void sketchEdgeDeleteImpl.current?.(edgeId), []);
 
   // ---- 靈感筆記（便利貼）：只屬於這塊白板、純文字；刪除直接生效，不做復原 ----
   const noteResizeImpl = useRef<((nid: string, p: { x: number; y: number; width: number; height: number }) => Promise<void>) | undefined>(undefined);
@@ -2394,6 +2675,8 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       setNodes([]);
       setLinks([]);
       setImageLinks([]);
+      setSketchEdges([]);
+      setSelectedSketchEdgeIds(new Set());
     }
     setEditingLink(null);
     setImgLinkConfirm(null);
@@ -2425,12 +2708,16 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       const imgs = b.images ?? [];
       imgs.forEach((im: any) => saved.current.set(`img:${im.id}`, { x: im.x, y: im.y, w: im.w, h: im.h }));
       const imageNodes = imgs.map((im: any) => toImageNode(im));
-      const allNodes = [...groupNodes, ...noteNodes, ...imageNodes, ...litNodes, ...questionNodes, ...cardNodes];
+      const skNodes = b.sketch_nodes ?? [];
+      skNodes.forEach((sk: BoardSketchNode) => saved.current.set(`sk:${sk.id}`, { x: sk.x, y: sk.y, w: sk.w, h: sk.h }));
+      const sketchFlowNodes = skNodes.map((sk: BoardSketchNode) => toSketchNode(sk));
+      const allNodes = [...groupNodes, ...noteNodes, ...imageNodes, ...litNodes, ...questionNodes, ...cardNodes, ...sketchFlowNodes];
       setNodes(
         measured ? allNodes.map((n) => (measured.has(n.id) ? { ...n, measured: measured.get(n.id) } : n)) : allNodes,
       );
       setLinks((b.links ?? []).map(normalizeLink));
       setImageLinks(b.image_links ?? []);
+      setSketchEdges(b.sketch_edges ?? []);
 
       if (presetVp) {
         // 轉場預載：鏡頭在這個 layout effect 內同步設好（與預覽節點被移除同一個 commit，繪製前一起生效），不經 rAF
@@ -2485,17 +2772,15 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
     [boardId],
   );
 
-  // 右側面板選了別張卡片，白板上同步選取（若白板目前正在多選且已包含該卡，則不洗掉多選；有選取卡片時一併清除分組框選取）
+  // 右側面板選了別張卡片，白板上同步選取（若白板目前正在多選且已包含該卡，則不洗掉多選，包含分組框與分支格）
   useEffect(() => {
     syncedSelectedRef.current = selectedCardId;
     setNodes((ns) => {
-      const selectedCards = ns.filter((n) => n.type === "card" && n.selected);
-      if (selectedCards.length > 1 && selectedCardId && selectedCards.some((n) => n.id === selectedCardId)) {
-        return ns.some((n) => n.type === "boardGroup" && n.selected)
-          ? ns.map((n) => (n.type === "boardGroup" && n.selected ? { ...n, selected: false } : n))
-          : ns;
+      const selectedAll = ns.filter((n) => n.selected);
+      if (selectedAll.length > 1 && selectedCardId && selectedAll.some((n) => n.id === selectedCardId)) {
+        return ns;
       }
-      // 卡片、便利貼、文獻都以 selectedCardId 為準（便利貼／文獻的節點 id 就是 "note:…"／"lit:…"）；只有分組框在選了別的東西時才被清掉
+      // 卡片、便利貼、文獻都以 selectedCardId 為準（便利貼／文獻的節點 id 就是 "note:…"／"lit:…"）
       const follows = (n: AnyFlowNode) => n.type === "card" || n.type === "boardNote" || n.type === "boardLiterature";
       const needUpdate = ns.some((n) =>
         follows(n) ? !!n.selected !== (n.id === selectedCardId) : Boolean(selectedCardId && n.selected),
@@ -2516,13 +2801,39 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       if (pvChanges.length) setPreviewNodes((ns) => applyNodeChanges(pvChanges, ns));
       const changes = pvChanges.length ? allChanges.filter((c) => !pvChanges.includes(c)) : allChanges;
       if (changes.length === 0) return;
-      const drags = changes.filter(
+
+      // Figma／Miro 框選規則：只有框選完全包住分組框或碰到標題列時才選中分組框（直接 Shift/Ctrl 點選不受限）
+      const activeMarquee = marqueeRef.current?.active
+        ? normalizeRect(
+            marqueeRef.current.start.x,
+            marqueeRef.current.start.y,
+            marqueeRef.current.end.x,
+            marqueeRef.current.end.y,
+          )
+        : lastMarqueeRef.current;
+      const filteredChanges = activeMarquee
+        ? changes.map((c) => {
+            if (c.type !== "select" || !c.selected || !c.id.startsWith("group:")) return c;
+            const gNode = nodesRef.current.find((n): n is GroupFlowNode => n.id === c.id && n.type === "boardGroup");
+            if (!gNode) return c;
+            const gs = saved.current.get(gNode.id);
+            const gx = gs?.x ?? gNode.position.x;
+            const gy = gs?.y ?? gNode.position.y;
+            const gw = gs?.w ?? gNode.measured?.width ?? gNode.width ?? 360;
+            const gh = gs?.h ?? gNode.measured?.height ?? gNode.height ?? 240;
+            if (shouldMarqueeSelectGroup(activeMarquee, { x1: gx, y1: gy, x2: gx + gw, y2: gy + gh })) {
+              return c;
+            }
+            return { ...c, selected: false };
+          })
+        : changes;
+
+      const drags = filteredChanges.filter(
         (c): c is PositionChange => c.type === "position" && c.dragging === true && !!c.position,
       );
-      let next = changes;
+      let next = filteredChanges;
       let guides: MagnetGuide[] = [];
 
-      // 若使用者主動抓取的是卡片，鎖定同批誤被帶入的 boardGroup 不移動（防止在分組框內拖卡片時把分組框一起拖走）
       const activeType = activeDragRef.current?.type;
       const cardDrags =
         activeType === "boardGroup"
@@ -2533,21 +2844,16 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
                 !d.id.startsWith("note:") &&
                 !d.id.startsWith("lit:") &&
                 !d.id.startsWith("q:") &&
-                !d.id.startsWith("img:"),
+                !d.id.startsWith("img:") &&
+                !d.id.startsWith("sk:"),
             );
 
       if (drags.length > 0 && shiftRef.current) {
         // Shift：以拖曳起點為基準，位移取固定間距的整數倍
-        next = changes.map((c) => {
+        next = filteredChanges.map((c) => {
           if (c.type !== "position" || !c.dragging || !c.position) return c;
           const start = dragStartRef.current.get(c.id);
           if (!start) return c;
-          if (
-            (activeType === "card" || activeType === "boardNote" || activeType === "boardLiterature" || activeType === "boardImage") &&
-            c.id.startsWith("group:")
-          ) {
-            return { ...c, position: { x: start.x, y: start.y } };
-          }
           const qPos = { x: quantizeFromStart(start.x, c.position.x), y: quantizeFromStart(start.y, c.position.y) };
           lastSnappedPosRef.current.set(c.id, qPos);
           return { ...c, position: qPos };
@@ -2624,28 +2930,12 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           guides = [...vGuides, ...hGuides];
         }
 
-        next = changes.map((c) => {
+        next = filteredChanges.map((c) => {
           if (c.type !== "position" || !c.dragging || !c.position) return c;
-          if (c.id.startsWith("group:")) {
-            const start = dragStartRef.current.get(c.id);
-            return start ? { ...c, position: { x: start.x, y: start.y } } : c;
-          }
           if (!movingCardIds.has(c.id)) return c;
           const pos = { x: c.position.x + snapDx, y: c.position.y + snapDy };
           lastSnappedPosRef.current.set(c.id, pos);
           return { ...c, position: pos };
-        });
-      } else if (
-        (activeType === "card" || activeType === "boardNote" || activeType === "boardLiterature" || activeType === "boardImage") &&
-        drags.length > 0
-      ) {
-        // 未開啟自動對齊但主動拖曳卡片時，仍防止誤被選中的分組框跟著移動
-        next = changes.map((c) => {
-          if (c.type === "position" && c.dragging && c.id.startsWith("group:")) {
-            const start = dragStartRef.current.get(c.id);
-            return start ? { ...c, position: { x: start.x, y: start.y } } : c;
-          }
-          return c;
         });
       }
 
@@ -2666,16 +2956,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           ? cur
           : guides,
       );
-      setNodes((ns) => {
-        const updated = applyNodeChanges(next, ns);
-        // 若在分組框內框選導致卡片與分組框同時被選取，自動取消分組框的選取，確保後續拖曳只作用於卡片
-        const hasSelectedCard = updated.some((n) => n.type === "card" && n.selected);
-        const hasSelectedGroup = updated.some((n) => n.type === "boardGroup" && n.selected);
-        if (hasSelectedCard && hasSelectedGroup) {
-          return updated.map((n) => (n.type === "boardGroup" && n.selected ? { ...n, selected: false } : n));
-        }
-        return updated;
-      });
+      setNodes((ns) => applyNodeChanges(next, ns));
     },
     [rf],
   );
@@ -2688,7 +2969,8 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           !n.id.startsWith("note:") &&
           !n.id.startsWith("lit:") &&
           !n.id.startsWith("q:") &&
-          !n.id.startsWith("img:"),
+          !n.id.startsWith("img:") &&
+          !n.id.startsWith("sk:"),
       );
       // App 的選取已變、nodes 還沒同步：這次回報是舊選取，丟棄；nodes 追上後 React Flow 會再回報一次
       if (syncedSelectedRef.current !== selectedRef.current) return;
@@ -2699,7 +2981,8 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       if (cardSel.length !== current.length || cardSel.some((n) => !current.includes(n.id))) {
         return;
       }
-      if (cardSel.length === 1 && cardSel[0].id !== selectedRef.current) {
+      const hasGroupOrSketch = sel.some((n) => n.id.startsWith("group:") || n.id.startsWith("sk:"));
+      if (cardSel.length === 1 && !hasGroupOrSketch && cardSel[0].id !== selectedRef.current) {
         onSelectCard(cardSel[0].id);
       }
       if (cardSel.length < 2) {
@@ -2740,7 +3023,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
     );
   }, []);
 
-  // ---- 拖曳分組框時，框內卡片同步跟隨移動 ----
+  // ---- 拖曳分組框時，框內未被同批選取的卡片同步跟隨移動（避免與 React Flow 多選移動重複累加） ----
   const onNodeDragStart: OnNodeDrag<AnyFlowNode> = useCallback((_e, node, dragged) => {
     activeDragRef.current = { id: node.id, type: node.type ?? "card" };
     lastSnappedPosRef.current.clear();
@@ -2752,10 +3035,14 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
     const g = saved.current.get(node.id);
     const gx = g?.x ?? node.position.x;
     const gy = g?.y ?? node.position.y;
-    // 原因：純幾何判定會把重疊區內別框的卡片一起拖走；改用唯一歸屬（與貼合、亮框同一判定）
+    const draggedIds = new Set(dragged.map((n) => n.id));
+    // 原因：純幾何判定會把重疊區內別框的卡片一起拖走；改用唯一歸屬（與貼合、亮框同一判定），並排除已同批多選的卡片避免雙重位移
     const rects = savedGroupRects();
     const members = nodesRef.current
-      .filter((n): n is CardFlowNode => n.type === "card" && groupAtCenter(nodeBox(n), rects)?.id === node.id)
+      .filter(
+        (n): n is CardFlowNode =>
+          n.type === "card" && !draggedIds.has(n.id) && groupAtCenter(nodeBox(n), rects)?.id === node.id,
+      )
       .map((n) => n.id);
     groupDragRef.current = { groupId: node.id, startX: gx, startY: gy, memberIds: members };
   }, [savedGroupRects]);
@@ -2801,10 +3088,8 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       const gd = groupDragRef.current;
       groupDragRef.current = null;
 
-      const groupNodes =
-        activeType === "boardGroup"
-          ? dragged.filter((n): n is GroupFlowNode => n.type === "boardGroup")
-          : [];
+      // 多選同時拖曳分組框與卡片時，也一併儲存分組框新位置
+      const groupNodes = dragged.filter((n): n is GroupFlowNode => n.type === "boardGroup");
       // 框實際落地的位移（吸附後）與落地前的矩形；null＝沒動或沒存成功
       let groupMove: { dx: number; dy: number; old: { x: number; y: number; w: number; h: number } } | null = null;
       for (const gn of groupNodes) {
@@ -2847,6 +3132,62 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           undefined,
           new Map([[gd.groupId, { old: groupMove.old, owned: new Set(gd.memberIds) }]]),
         );
+      }
+
+      // 頭腦風暴分支格：自由拖曳，不參與卡片避讓與分組框自動貼合
+      const movedSketchNodes = dragged.filter((n): n is SketchFlowNode => n.type === "boardSketch");
+      if (movedSketchNodes.length > 0) {
+        const toSave = movedSketchNodes
+          .map((sn) => ({
+            node: sn,
+            id: sn.data.sketch.id,
+            x: Math.round(sn.position.x),
+            y: Math.round(sn.position.y),
+            prev: saved.current.get(sn.id),
+          }))
+          .filter((item) => !item.prev || item.prev.x !== item.x || item.prev.y !== item.y);
+        if (toSave.length > 0) {
+          try {
+            await api.patchBoardSketchNodes(
+              boardId,
+              toSave.map(({ id, x, y }) => ({ id, x, y })),
+            );
+            const movedMap = new Map(toSave.map((item) => [item.node.id, item]));
+            toSave.forEach((item) => {
+              saved.current.set(item.node.id, {
+                x: item.x,
+                y: item.y,
+                w: item.prev?.w ?? item.node.data.sketch.w,
+                h: item.prev?.h ?? item.node.data.sketch.h,
+              });
+            });
+            setNodes((ns) =>
+              ns.map((n) => {
+                const hit = movedMap.get(n.id);
+                if (!hit || n.type !== "boardSketch") return n;
+                return {
+                  ...n,
+                  position: { x: hit.x, y: hit.y },
+                  data: { ...n.data, sketch: { ...n.data.sketch, x: hit.x, y: hit.y } },
+                };
+              }),
+            );
+          } catch (e) {
+            const rollback = new Map(toSave.filter((i) => i.prev).map((i) => [i.node.id, i.prev!]));
+            setNodes((ns) =>
+              ns.map((n) => {
+                const p = rollback.get(n.id);
+                if (!p || n.type !== "boardSketch") return n;
+                return {
+                  ...n,
+                  position: { x: p.x, y: p.y },
+                  data: { ...n.data, sketch: { ...n.data.sketch, x: p.x, y: p.y } },
+                };
+              }),
+            );
+            report(e, "儲存分支格位置失敗，已回到原位");
+          }
+        }
       }
 
       // 便利貼：只存位置（開啟自動對齊時取整到格距），不參與分組框歸屬與避讓
@@ -3022,10 +3363,46 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
     [boardId, persistQuestionMoved, report, savedGroupRects, setDropTargets],
   );
 
-  // ---- 拉線建立有向具名連結（成功後顯示線，並開啟關係設定視窗）----
+  // ---- 拉線建立有向具名連結（分支格視覺連線走獨立 board_sketch_edges，不開 LinkEditorModal）----
   const onConnect = useCallback(
     async (c: Connection) => {
       if (!c.source || !c.target || c.source === c.target) return;
+      const srcSk = c.source.startsWith("sk:");
+      const tgtSk = c.target.startsWith("sk:");
+      if (srcSk || tgtSk) {
+        if (!boardId) return;
+        const parseEp = (id: string): { kind: SketchEndpointKind; eid: string } | null => {
+          if (id.startsWith("sk:")) return { kind: "sketch", eid: id.slice(3) };
+          if (id.startsWith("group:")) return { kind: "group", eid: id.slice(6) };
+          if (id.startsWith("note:") || id.startsWith("lit:") || id.startsWith("q:") || id.startsWith("img:")) return null;
+          return { kind: "card", eid: id };
+        };
+        const se = parseEp(c.source);
+        const te = parseEp(c.target);
+        if (!se || !te) {
+          info("自由連線僅支援連接分支格、正式卡片或分組框");
+          return;
+        }
+        try {
+          const r = await api.createBoardSketchEdge(boardId, {
+            source_kind: se.kind,
+            source_id: se.eid,
+            target_kind: te.kind,
+            target_id: te.eid,
+            line_style: "smoothstep",
+          });
+          setSketchEdges((ls) => {
+            if (ls.some((e) => e.id === r.id)) {
+              info("這條連線已存在");
+              return ls;
+            }
+            return [...ls, r];
+          });
+        } catch (e) {
+          report(e, "建立自由連線失敗");
+        }
+        return;
+      }
       if (c.source.startsWith("group:") || c.target.startsWith("group:")) return;
       const srcImg = c.source.startsWith("img:");
       const tgtImg = c.target.startsWith("img:");
@@ -3158,9 +3535,61 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         })),
     [imageLinks, scene],
   );
-  const allEdges = useMemo(() => [...edges, ...imageEdges], [edges, imageEdges]);
+  const sketchFlowEdges = useMemo<SketchFlowEdge[]>(
+    () =>
+      sketchEdges
+        .filter((se) => {
+          if (!scene) return true;
+          const sid =
+            se.source_kind === "sketch" ? `sk:${se.source_id}` : se.source_kind === "group" ? `group:${se.source_id}` : se.source_id;
+          const tid =
+            se.target_kind === "sketch" ? `sk:${se.target_id}` : se.target_kind === "group" ? `group:${se.target_id}` : se.target_id;
+          return !scene.hidden.has(sid) && !scene.hidden.has(tid);
+        })
+        .map((se) => ({
+          id: `skedge:${se.id}`,
+          type: "sketchEdge",
+          source:
+            se.source_kind === "sketch" ? `sk:${se.source_id}` : se.source_kind === "group" ? `group:${se.source_id}` : se.source_id,
+          target:
+            se.target_kind === "sketch" ? `sk:${se.target_id}` : se.target_kind === "group" ? `group:${se.target_id}` : se.target_id,
+          selected: selectedSketchEdgeIds.has(se.id),
+          selectable: true,
+          focusable: true,
+          deletable: false,
+          data: {
+            edge: se,
+            onBranch: onSketchEdgeBranch,
+            onPatch: onSketchEdgePatch,
+            onDelete: onSketchEdgeDelete,
+          },
+        })),
+    [onSketchEdgeBranch, onSketchEdgeDelete, onSketchEdgePatch, scene, selectedSketchEdgeIds, sketchEdges],
+  );
+  const allEdges = useMemo<Edge[]>(() => [...edges, ...imageEdges, ...sketchFlowEdges], [edges, imageEdges, sketchFlowEdges]);
 
-  // ---- Delete / Backspace：卡片只「從白板移除」（絕不刪卡片本體）；分組框則刪除分組框 ----
+  const onEdgesChange = useCallback((changes: EdgeChange<Edge>[]) => {
+    const selectChanges = changes.filter((c): c is Extract<EdgeChange<Edge>, { type: "select" }> => c.type === "select");
+    if (selectChanges.length === 0) return;
+    setSelectedSketchEdgeIds((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      for (const sc of selectChanges) {
+        if (!sc.id.startsWith("skedge:")) continue;
+        const eid = sc.id.slice("skedge:".length);
+        if (sc.selected && !next.has(eid)) {
+          next.add(eid);
+          changed = true;
+        } else if (!sc.selected && next.has(eid)) {
+          next.delete(eid);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  // ---- Delete / Backspace：卡片只「從白板移除」（絕不刪卡片本體）；分組框／分支格／視覺連線則直接刪除 ----
   const removeSelected = useCallback(async () => {
     if (!boardId) return;
     // 問題節點背後是一整塊白板：Delete 不直接刪，改開「刪除或封存」對話框（有選到問題時，這次只處理它）
@@ -3174,19 +3603,77 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
     const selNotes = nodesRef.current.filter((n): n is NoteFlowNode => n.type === "boardNote" && !!n.selected);
     const selLits = nodesRef.current.filter((n): n is LiteratureFlowNode => n.type === "boardLiterature" && !!n.selected);
     const selImages = nodesRef.current.filter((n): n is ImageFlowNode => n.type === "boardImage" && !!n.selected);
-    if (!selGroups.length && !selCards.length && !selNotes.length && !selLits.length && !selImages.length) return;
+    const selSketches = nodesRef.current.filter((n): n is SketchFlowNode => n.type === "boardSketch" && !!n.selected);
+    const selSketchEdgeList = Array.from(selectedSketchEdgeIds);
+    if (
+      !selGroups.length &&
+      !selCards.length &&
+      !selNotes.length &&
+      !selLits.length &&
+      !selImages.length &&
+      !selSketches.length &&
+      !selSketchEdgeList.length
+    )
+      return;
+
+    if (selSketchEdgeList.length) {
+      const seResults = await Promise.allSettled(selSketchEdgeList.map((eid) => api.deleteBoardSketchEdge(boardId, eid)));
+      const removedEdges = new Set<string>();
+      seResults.forEach((r, i) => {
+        if (r.status === "fulfilled") removedEdges.add(selSketchEdgeList[i]);
+        else report(r.reason, "刪除視覺連線失敗");
+      });
+      if (removedEdges.size) {
+        setSketchEdges((ls) => ls.filter((e) => !removedEdges.has(e.id)));
+        setSelectedSketchEdgeIds((prev) => {
+          const next = new Set(prev);
+          removedEdges.forEach((id) => next.delete(id));
+          return next;
+        });
+      }
+    }
+
+    if (selSketches.length) {
+      const skResults = await Promise.allSettled(selSketches.map((s) => api.deleteBoardSketchNode(boardId, s.data.sketch.id)));
+      const removedSkIds = new Set<string>();
+      skResults.forEach((r, i) => {
+        if (r.status === "fulfilled") removedSkIds.add(selSketches[i].data.sketch.id);
+        else report(r.reason, "刪除分支格失敗");
+      });
+      if (removedSkIds.size) {
+        setNodes((ns) => ns.filter((n) => !(n.type === "boardSketch" && removedSkIds.has(n.data.sketch.id))));
+        setSketchEdges((ls) =>
+          ls.filter(
+            (e) =>
+              !(e.source_kind === "sketch" && removedSkIds.has(e.source_id)) &&
+              !(e.target_kind === "sketch" && removedSkIds.has(e.target_id)),
+          ),
+        );
+        removedSkIds.forEach((id) => saved.current.delete(`sk:${id}`));
+      }
+    }
 
     if (selGroups.length) {
       const gResults = await Promise.allSettled(
         selGroups.map((g) => api.deleteBoardGroup(boardId, g.data.groupId)),
       );
       const removedGroupNodes = new Set<string>();
+      const removedGroupIds = new Set<string>();
       gResults.forEach((r, i) => {
-        if (r.status === "fulfilled") removedGroupNodes.add(selGroups[i].id);
-        else report(r.reason, "刪除分組框失敗");
+        if (r.status === "fulfilled") {
+          removedGroupNodes.add(selGroups[i].id);
+          removedGroupIds.add(selGroups[i].data.groupId);
+        } else report(r.reason, "刪除分組框失敗");
       });
       if (removedGroupNodes.size) {
         setNodes((ns) => ns.filter((n) => !removedGroupNodes.has(n.id)));
+        setSketchEdges((ls) =>
+          ls.filter(
+            (e) =>
+              !(e.source_kind === "group" && removedGroupIds.has(e.source_id)) &&
+              !(e.target_kind === "group" && removedGroupIds.has(e.target_id)),
+          ),
+        );
         removedGroupNodes.forEach((id) => saved.current.delete(id));
       }
     }
@@ -3247,23 +3734,45 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         setNodes((ns) => ns.filter((n) => !removed.has(n.id)));
         setLinks((ls) => ls.filter((l) => !removed.has(l.source_id) && !removed.has(l.target_id)));
         setImageLinks((ls) => ls.filter((l) => !removed.has(l.card_id))); // 後端 trigger 已刪，這裡讓畫面同步
+        setSketchEdges((ls) =>
+          ls.filter(
+            (e) =>
+              !(e.source_kind === "card" && removed.has(e.source_id)) &&
+              !(e.target_kind === "card" && removed.has(e.target_id)),
+          ),
+        );
         removed.forEach((id) => saved.current.delete(id));
         onCountChanged();
       }
     }
-  }, [askQuestionDelete, boardId, onCountChanged, onSelectCard, report]);
+  }, [askQuestionDelete, boardId, onCountChanged, onSelectCard, report, selectedSketchEdgeIds]);
 
   useEffect(() => {
     if (!active) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.code === "Space" && !isEditableTarget(e.target)) {
+        spacePressedRef.current = true;
+      }
       if (!isRemoveKey(e) || isEditableTarget(e.target)) return;
-      if (!nodesRef.current.some((n) => n.selected)) return;
+      if (!nodesRef.current.some((n) => n.selected) && selectedSketchEdgeIds.size === 0) return;
       e.preventDefault();
       void removeSelected();
     };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") spacePressedRef.current = false;
+    };
+    const onBlur = () => {
+      spacePressedRef.current = false;
+    };
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [active, removeSelected]);
+    document.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [active, removeSelected, selectedSketchEdgeIds]);
 
   // ---- 多選節點計算（卡片、文獻、圖片）與自動排版／批次轉移 ----
   const selectedCards = useMemo(
@@ -3657,6 +4166,17 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         }
         if (removedGroupIds.size > 0) {
           removedGroupIds.forEach((id) => saved.current.delete(`group:${id}`));
+        }
+        if (removedCardIds.size > 0 || removedGroupIds.size > 0) {
+          setSketchEdges((ls) =>
+            ls.filter(
+              (e) =>
+                !(e.source_kind === "card" && removedCardIds.has(e.source_id)) &&
+                !(e.target_kind === "card" && removedCardIds.has(e.target_id)) &&
+                !(e.source_kind === "group" && removedGroupIds.has(e.source_id)) &&
+                !(e.target_kind === "group" && removedGroupIds.has(e.target_id)),
+            ),
+          );
         }
       }
 
@@ -4153,6 +4673,13 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         setNodes((ns) => ns.filter((n) => n.id !== cardId));
         setLinks((ls) => ls.filter((l) => l.source_id !== cardId && l.target_id !== cardId));
         setImageLinks((ls) => ls.filter((l) => l.card_id !== cardId));
+        setSketchEdges((ls) =>
+          ls.filter(
+            (e) =>
+              !(e.source_kind === "card" && e.source_id === cardId) &&
+              !(e.target_kind === "card" && e.target_id === cardId),
+          ),
+        );
         saved.current.delete(cardId);
       },
       removeLink(sourceId, targetId, relationType) {
@@ -4281,6 +4808,55 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           report(e, "建立靈感筆記失敗");
         }
       },
+      async createSketchNode() {
+        if (!boardId) {
+          report(new Error("請先在左側建立或選擇一塊白板"));
+          return;
+        }
+        const b = wrapRef.current?.getBoundingClientRect();
+        const center = b
+          ? rf.screenToFlowPosition({ x: b.left + b.width / 2, y: b.top + b.height / 2 })
+          : { x: 240, y: 180 };
+        const off = (nodesRef.current.filter((n) => n.type === "boardSketch").length % 6) * 24;
+        try {
+          const sk = await api.createBoardSketchNode(boardId, {
+            text: "新想法",
+            role: "idea",
+            style: "box",
+            color: "slate",
+            x: Math.round(center.x - SKETCH_DEFAULT_W / 2 + off),
+            y: Math.round(center.y - SKETCH_DEFAULT_H / 2 + off),
+            w: SKETCH_DEFAULT_W,
+            h: SKETCH_DEFAULT_H,
+          });
+          saved.current.set(`sk:${sk.id}`, { x: sk.x, y: sk.y, w: sk.w, h: sk.h });
+          setNodes((ns) => [...ns.map((m) => ({ ...m, selected: false })), { ...toSketchNode(sk), selected: true }]);
+          setSelectedSketchEdgeIds(new Set());
+        } catch (e) {
+          report(e, "新增分支格失敗");
+        }
+      },
+      async insertSketchTemplate(templateId) {
+        if (!boardId) {
+          report(new Error("請先在左側建立或選擇一塊白板"));
+          return;
+        }
+        const b = wrapRef.current?.getBoundingClientRect();
+        const center = b
+          ? rf.screenToFlowPosition({ x: b.left + b.width / 2, y: b.top + b.height / 2 })
+          : { x: 240, y: 180 };
+        try {
+          const payload = buildSketchTemplate(templateId, center.x, center.y);
+          const res = await api.batchCreateBoardSketch(boardId, payload);
+          res.nodes.forEach((s) => saved.current.set(`sk:${s.id}`, { x: s.x, y: s.y, w: s.w, h: s.h }));
+          setNodes((ns) => [...ns.map((m) => ({ ...m, selected: false })), ...res.nodes.map(toSketchNode)]);
+          setSketchEdges((ls) => [...ls, ...res.edges]);
+          setSelectedSketchEdgeIds(new Set());
+          info("已插入心智圖範本，可自由拖曳、增刪與分岔");
+        } catch (e) {
+          report(e, "插入心智圖範本失敗");
+        }
+      },
       // 右側欄改了便利貼後同步節點顯示（資料庫已由呼叫端寫入，這裡只更新畫面）
       updateNote(noteId, patch) {
         setNodes((ns) =>
@@ -4351,7 +4927,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         }
       },
     }),
-    [boardId, info, onCountChanged, onOpenCard, onSelectCard, report, rf, toGroupNode, toLiteratureNode, toNode, toNoteNode],
+    [boardId, info, onCountChanged, onOpenCard, onSelectCard, report, rf, toGroupNode, toLiteratureNode, toNode, toNoteNode, toSketchNode],
   );
 
   const questionsRef = useRef(questions);
@@ -4892,6 +5468,41 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           willChange: transitioning ? "transform, opacity" : undefined,
           pointerEvents: transitioning ? "none" : undefined,
         }}
+        onPointerDownCapture={(e) => {
+          if (e.button === 0 && spacePressedRef.current) {
+            const p = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+            marqueeRef.current = { active: true, start: p, end: p };
+            if (lastMarqueeTimerRef.current !== null) {
+              window.clearTimeout(lastMarqueeTimerRef.current);
+              lastMarqueeTimerRef.current = null;
+            }
+            lastMarqueeRef.current = null;
+          } else if (e.button === 0) {
+            marqueeRef.current = null;
+          }
+        }}
+        onPointerMoveCapture={(e) => {
+          if (marqueeRef.current?.active) {
+            marqueeRef.current.end = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+          }
+        }}
+        onPointerUpCapture={(e) => {
+          if (marqueeRef.current?.active) {
+            const end = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+            lastMarqueeRef.current = normalizeRect(
+              marqueeRef.current.start.x,
+              marqueeRef.current.start.y,
+              end.x,
+              end.y,
+            );
+            marqueeRef.current = null;
+            if (lastMarqueeTimerRef.current !== null) window.clearTimeout(lastMarqueeTimerRef.current);
+            lastMarqueeTimerRef.current = window.setTimeout(() => {
+              lastMarqueeRef.current = null;
+              lastMarqueeTimerRef.current = null;
+            }, 80);
+          }
+        }}
       >
       <ReactFlow
         nodes={displayNodes}
@@ -4899,6 +5510,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
+        onEdgesChange={onEdgesChange}
         onNodeClick={onNodeClick}
         onNodeDragStart={onNodeDragStart}
         onNodeDrag={onNodeDrag}
@@ -5160,7 +5772,7 @@ function BatchTransferModal(props: {
   const [submitting, setSubmitting] = useState(false);
 
   const availableBoards = useMemo(
-    () => boards.filter((b) => b.id !== currentBoardId && !b.question?.archived_at),
+    () => boards.filter((b) => b.id !== currentBoardId && !b.question?.archived_at && b.kind !== "sketch"),
     [boards, currentBoardId],
   );
 

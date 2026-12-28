@@ -33,11 +33,23 @@ from .schemas import (
     BoardQuestionCreate,
     BoardQuestionMove,
     BoardQuestionPatch,
+    BoardSketchBatchCreate,
+    BoardSketchEdgeBranch,
+    BoardSketchEdgeCreate,
+    BoardSketchEdgePatch,
+    BoardSketchNodeCreate,
+    BoardSketchNodePatch,
+    BoardSketchNodesPatch,
+    BoardSketchTransferRequest,
     QuestionKind,
     QuestionRelationBatchCreate,
     QuestionRelationCreate,
     QuestionRelationType,
     QuestionStatus,
+    SKETCH_JUNCTION_SIZE,
+    SketchEndpointKind,
+    SketchLineStyle,
+    SketchNodeRole,
 )
 
 router = APIRouter(prefix="/api")
@@ -110,6 +122,8 @@ _BOARD_CONTENT_TABLES = {
     "groups": "board_groups",
     "images": "board_images",
     "mind_nodes": "mind_nodes",
+    "sketch_nodes": "board_sketch_nodes",
+    "sketch_edges": "board_sketch_edges",
 }
 # 子問題提升一級時，在新母畫布上從被刪節點位置起橫向排開的間距
 QUESTION_PROMOTE_GAP = 32.0
@@ -428,18 +442,25 @@ def get_board_recommendations(board_id: str, request: Request, limit: int = Quer
 def list_boards(request: Request):
     with session(request, write=False) as conn:
         rows = conn.execute(
-            f"""SELECT b.id, b.name, b.mindmap_title, COUNT(bc.card_id) AS card_count, {_QUESTION_COLUMNS} FROM boards b
-               LEFT JOIN board_cards bc ON bc.board_id = b.id
-               LEFT JOIN board_questions bq ON bq.board_id = b.id
-               GROUP BY b.id ORDER BY b.name"""
+            f"""SELECT b.id, b.name, b.kind, b.mindmap_title, COUNT(bc.card_id) AS card_count,
+                       (SELECT COUNT(*) FROM board_sketch_nodes sn WHERE sn.board_id = b.id) AS sketch_node_count,
+                       (SELECT COUNT(*) FROM board_sketch_edges se WHERE se.board_id = b.id) AS sketch_edge_count,
+                       {_QUESTION_COLUMNS}
+                FROM boards b
+                LEFT JOIN board_cards bc ON bc.board_id = b.id
+                LEFT JOIN board_questions bq ON bq.board_id = b.id
+                GROUP BY b.id ORDER BY b.name"""
         ).fetchall()
         return {
             "boards": [
                 {
                     "id": r["id"],
                     "name": r["name"],
+                    "kind": r["kind"] or "board",
                     "mindmap_title": r["mindmap_title"] or "",
                     "card_count": r["card_count"],
+                    "sketch_node_count": r["sketch_node_count"],
+                    "sketch_edge_count": r["sketch_edge_count"],
                     "question": _question_info(r),
                 }
                 for r in rows
@@ -451,11 +472,20 @@ def list_boards(request: Request):
 def create_board(payload: BoardCreate, request: Request):
     with session(request, write=True) as conn:
         bid, now = new_id(), utc_now()
+        kind = payload.kind.value
         conn.execute(
-            "INSERT INTO boards (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
-            (bid, payload.name, now, now),
+            "INSERT INTO boards (id, name, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            (bid, payload.name, kind, now, now),
         )
-        return {"id": bid, "name": payload.name, "mindmap_title": "", "card_count": 0}
+        return {
+            "id": bid,
+            "name": payload.name,
+            "kind": kind,
+            "mindmap_title": "",
+            "card_count": 0,
+            "sketch_node_count": 0,
+            "sketch_edge_count": 0,
+        }
 
 
 @router.patch("/boards/{board_id}")
@@ -662,9 +692,20 @@ def get_board(board_id: str, request: Request):
             _QUESTION_NODE_SELECT + " WHERE bq.parent_board_id = ? AND bq.archived_at IS NULL ORDER BY bq.created_at",
             (board_id,),
         ).fetchall()
+        sketch_nodes = conn.execute(
+            """SELECT id, board_id, text, role, style, color, done, x, y, w, h, created_at, updated_at
+               FROM board_sketch_nodes WHERE board_id = ? ORDER BY created_at, rowid""",
+            (board_id,),
+        ).fetchall()
+        sketch_edges = conn.execute(
+            """SELECT id, board_id, source_kind, source_id, target_kind, target_id, line_style, label, created_at, updated_at
+               FROM board_sketch_edges WHERE board_id = ? ORDER BY created_at, rowid""",
+            (board_id,),
+        ).fetchall()
         return {
             "id": board["id"],
             "name": board["name"],
+            "kind": board["kind"] or "board",
             "mindmap_title": board["mindmap_title"] or "",
             "question": _question_info(question),
             "questions": [dict(r) for r in questions],
@@ -680,6 +721,8 @@ def get_board(board_id: str, request: Request):
             "literatures": [
                 dict(r) for r in conn.execute(BOARD_LITERATURE_SELECT + " ORDER BY bl.rowid", (board_id,)).fetchall()
             ],
+            "sketch_nodes": [dict(r) for r in sketch_nodes],
+            "sketch_edges": [dict(r) for r in sketch_edges],
         }
 
 
@@ -1327,4 +1370,504 @@ def delete_board_image_link(board_id: str, image_id: str, card_id: str, request:
             raise AppError(ErrorCode.NOT_FOUND, "這條圖片連線不存在", {"image_id": image_id, "card_id": card_id})
         conn.execute("UPDATE boards SET updated_at = ? WHERE id = ?", (utc_now(), board_id))
         return {"deleted": True}
+
+
+# ============================================================
+# 頭腦風暴分支格與視覺連線（獨立於 board_notes 與語意 links）
+# ============================================================
+def _assert_sketch_endpoint(conn, board_id: str, kind: str, eid: str) -> None:
+    if kind == SketchEndpointKind.SKETCH.value:
+        ok = conn.execute(
+            "SELECT 1 FROM board_sketch_nodes WHERE id = ? AND board_id = ?", (eid, board_id)
+        ).fetchone()
+        if ok is None:
+            raise AppError(ErrorCode.NOT_FOUND, "分支格或匯流點不在此白板上", {"id": eid})
+    elif kind == SketchEndpointKind.CARD.value:
+        ok = conn.execute(
+            "SELECT 1 FROM board_cards WHERE board_id = ? AND card_id = ?", (board_id, eid)
+        ).fetchone()
+        if ok is None:
+            raise AppError(ErrorCode.NOT_FOUND, "卡片不在此白板上", {"card_id": eid})
+    elif kind == SketchEndpointKind.GROUP.value:
+        ok = conn.execute(
+            "SELECT 1 FROM board_groups WHERE id = ? AND board_id = ?", (eid, board_id)
+        ).fetchone()
+        if ok is None:
+            raise AppError(ErrorCode.NOT_FOUND, "分組框不在此白板上", {"group_id": eid})
+    else:
+        raise AppError(ErrorCode.VALIDATION_ERROR, "無效的連線端點類型", {"kind": kind})
+
+
+@router.post("/boards/{board_id}/sketch-nodes", status_code=201)
+def create_board_sketch_node(board_id: str, payload: BoardSketchNodeCreate, request: Request):
+    with session(request, write=True) as conn:
+        _writable_board(conn, board_id)
+        nid, now = new_id(), utc_now()
+        conn.execute(
+            """INSERT INTO board_sketch_nodes
+               (id, board_id, text, role, style, color, done, x, y, w, h, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                nid,
+                board_id,
+                payload.text,
+                payload.role.value,
+                payload.style.value,
+                payload.color,
+                payload.done,
+                payload.x,
+                payload.y,
+                payload.w,
+                payload.h,
+                now,
+                now,
+            ),
+        )
+        conn.execute("UPDATE boards SET updated_at = ? WHERE id = ?", (now, board_id))
+        row = conn.execute("SELECT * FROM board_sketch_nodes WHERE id = ?", (nid,)).fetchone()
+        return dict(row)
+
+
+@router.patch("/boards/{board_id}/sketch-nodes")
+def patch_board_sketch_nodes(board_id: str, payload: BoardSketchNodesPatch, request: Request):
+    with session(request, write=True) as conn:
+        _writable_board(conn, board_id)
+        now = utc_now()
+        for item in payload.items:
+            cur = conn.execute(
+                """UPDATE board_sketch_nodes
+                   SET x = ?, y = ?, w = COALESCE(?, w), h = COALESCE(?, h), updated_at = ?
+                   WHERE id = ? AND board_id = ?""",
+                (item.x, item.y, item.w, item.h, now, item.id, board_id),
+            )
+            if cur.rowcount == 0:
+                raise AppError(ErrorCode.NOT_FOUND, "分支格不存在", {"node_id": item.id})
+        conn.execute("UPDATE boards SET updated_at = ? WHERE id = ?", (now, board_id))
+        return {"updated": len(payload.items)}
+
+
+@router.patch("/boards/{board_id}/sketch-nodes/{node_id}")
+def patch_board_sketch_node(board_id: str, node_id: str, payload: BoardSketchNodePatch, request: Request):
+    with session(request, write=True) as conn:
+        _writable_board(conn, board_id)
+        row = conn.execute(
+            "SELECT * FROM board_sketch_nodes WHERE id = ? AND board_id = ?", (node_id, board_id)
+        ).fetchone()
+        if row is None:
+            raise AppError(ErrorCode.NOT_FOUND, "分支格不存在", {"node_id": node_id})
+        now = utc_now()
+        conn.execute(
+            """UPDATE board_sketch_nodes
+               SET text = ?, role = ?, style = ?, color = ?, done = ?,
+                   x = ?, y = ?, w = ?, h = ?, updated_at = ?
+               WHERE id = ?""",
+            (
+                payload.text if payload.text is not None else row["text"],
+                payload.role.value if payload.role is not None else row["role"],
+                payload.style.value if payload.style is not None else row["style"],
+                payload.color if payload.color is not None else row["color"],
+                payload.done if payload.done is not None else row["done"],
+                payload.x if payload.x is not None else row["x"],
+                payload.y if payload.y is not None else row["y"],
+                payload.w if payload.w is not None else row["w"],
+                payload.h if payload.h is not None else row["h"],
+                now,
+                node_id,
+            ),
+        )
+        conn.execute("UPDATE boards SET updated_at = ? WHERE id = ?", (now, board_id))
+        updated = conn.execute("SELECT * FROM board_sketch_nodes WHERE id = ?", (node_id,)).fetchone()
+        return dict(updated)
+
+
+@router.delete("/boards/{board_id}/sketch-nodes/{node_id}")
+def delete_board_sketch_node(board_id: str, node_id: str, request: Request):
+    with session(request, write=True) as conn:
+        _writable_board(conn, board_id)
+        cur = conn.execute("DELETE FROM board_sketch_nodes WHERE id = ? AND board_id = ?", (node_id, board_id))
+        if cur.rowcount == 0:
+            raise AppError(ErrorCode.NOT_FOUND, "分支格不存在", {"node_id": node_id})
+        conn.execute("UPDATE boards SET updated_at = ? WHERE id = ?", (utc_now(), board_id))
+        return {"deleted": True}
+
+
+@router.post("/boards/{board_id}/sketch-edges", status_code=201)
+def create_board_sketch_edge(board_id: str, payload: BoardSketchEdgeCreate, request: Request):
+    with session(request, write=True) as conn:
+        _writable_board(conn, board_id)
+        sk = payload.source_kind.value
+        tk = payload.target_kind.value
+        _assert_sketch_endpoint(conn, board_id, sk, payload.source_id)
+        _assert_sketch_endpoint(conn, board_id, tk, payload.target_id)
+        existing = conn.execute(
+            """SELECT * FROM board_sketch_edges
+               WHERE board_id = ?
+                 AND ((source_kind = ? AND source_id = ? AND target_kind = ? AND target_id = ?)
+                   OR (source_kind = ? AND source_id = ? AND target_kind = ? AND target_id = ?))
+               LIMIT 1""",
+            (board_id, sk, payload.source_id, tk, payload.target_id, tk, payload.target_id, sk, payload.source_id),
+        ).fetchone()
+        if existing is not None:
+            return dict(existing)
+        eid, now = new_id(), utc_now()
+        conn.execute(
+            """INSERT INTO board_sketch_edges
+               (id, board_id, source_kind, source_id, target_kind, target_id, line_style, label, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (eid, board_id, sk, payload.source_id, tk, payload.target_id, payload.line_style.value, payload.label, now, now),
+        )
+        conn.execute("UPDATE boards SET updated_at = ? WHERE id = ?", (now, board_id))
+        row = conn.execute("SELECT * FROM board_sketch_edges WHERE id = ?", (eid,)).fetchone()
+        return dict(row)
+
+
+@router.patch("/boards/{board_id}/sketch-edges/{edge_id}")
+def patch_board_sketch_edge(board_id: str, edge_id: str, payload: BoardSketchEdgePatch, request: Request):
+    with session(request, write=True) as conn:
+        _writable_board(conn, board_id)
+        row = conn.execute(
+            "SELECT * FROM board_sketch_edges WHERE id = ? AND board_id = ?", (edge_id, board_id)
+        ).fetchone()
+        if row is None:
+            raise AppError(ErrorCode.NOT_FOUND, "視覺連線不存在", {"edge_id": edge_id})
+        sk = payload.source_kind.value if payload.source_kind is not None else row["source_kind"]
+        sid = payload.source_id if payload.source_id is not None else row["source_id"]
+        tk = payload.target_kind.value if payload.target_kind is not None else row["target_kind"]
+        tid = payload.target_id if payload.target_id is not None else row["target_id"]
+        if sk != SketchEndpointKind.SKETCH.value and tk != SketchEndpointKind.SKETCH.value:
+            raise AppError(ErrorCode.VALIDATION_ERROR, "視覺連線至少一端必須是分支格或匯流點")
+        if sk == tk and sid == tid:
+            raise AppError(ErrorCode.VALIDATION_ERROR, "視覺連線不可連回自己")
+        _assert_sketch_endpoint(conn, board_id, sk, sid)
+        _assert_sketch_endpoint(conn, board_id, tk, tid)
+        now = utc_now()
+        conn.execute(
+            """UPDATE board_sketch_edges
+               SET source_kind = ?, source_id = ?, target_kind = ?, target_id = ?,
+                   line_style = ?, label = ?, updated_at = ?
+               WHERE id = ?""",
+            (
+                sk,
+                sid,
+                tk,
+                tid,
+                payload.line_style.value if payload.line_style is not None else row["line_style"],
+                payload.label if payload.label is not None else row["label"],
+                now,
+                edge_id,
+            ),
+        )
+        conn.execute("UPDATE boards SET updated_at = ? WHERE id = ?", (now, board_id))
+        updated = conn.execute("SELECT * FROM board_sketch_edges WHERE id = ?", (edge_id,)).fetchone()
+        return dict(updated)
+
+
+@router.delete("/boards/{board_id}/sketch-edges/{edge_id}")
+def delete_board_sketch_edge(board_id: str, edge_id: str, request: Request):
+    with session(request, write=True) as conn:
+        _writable_board(conn, board_id)
+        cur = conn.execute("DELETE FROM board_sketch_edges WHERE id = ? AND board_id = ?", (edge_id, board_id))
+        if cur.rowcount == 0:
+            raise AppError(ErrorCode.NOT_FOUND, "視覺連線不存在", {"edge_id": edge_id})
+        conn.execute("UPDATE boards SET updated_at = ? WHERE id = ?", (utc_now(), board_id))
+        return {"deleted": True}
+
+
+@router.post("/boards/{board_id}/sketch-edges/{edge_id}/branch", status_code=201)
+def branch_board_sketch_edge(board_id: str, edge_id: str, payload: BoardSketchEdgeBranch, request: Request):
+    """方案 1A：在既有線段上插入極小匯流點 J，原子拆分 A--B 為 A--J--B 並長出旁支 J--C。"""
+    with session(request, write=True) as conn:
+        _writable_board(conn, board_id)
+        orig = conn.execute(
+            "SELECT * FROM board_sketch_edges WHERE id = ? AND board_id = ?", (edge_id, board_id)
+        ).fetchone()
+        if orig is None:
+            raise AppError(ErrorCode.NOT_FOUND, "視覺連線不存在", {"edge_id": edge_id})
+        now = utc_now()
+        jid = new_id()
+        cid = new_id()
+        e_jb_id = new_id()
+        e_jc_id = new_id()
+        j_half = SKETCH_JUNCTION_SIZE / 2.0
+        line_style = payload.line_style.value if payload.line_style is not None else orig["line_style"]
+
+        conn.execute(
+            """INSERT INTO board_sketch_nodes
+               (id, board_id, text, role, style, color, done, x, y, w, h, created_at, updated_at)
+               VALUES (?, ?, '', ?, 'minimal', ?, 0, ?, ?, ?, ?, ?, ?)""",
+            (
+                jid,
+                board_id,
+                SketchNodeRole.JUNCTION.value,
+                payload.color,
+                payload.jx - j_half,
+                payload.jy - j_half,
+                SKETCH_JUNCTION_SIZE,
+                SKETCH_JUNCTION_SIZE,
+                now,
+                now,
+            ),
+        )
+        conn.execute(
+            """INSERT INTO board_sketch_nodes
+               (id, board_id, text, role, style, color, done, x, y, w, h, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)""",
+            (
+                cid,
+                board_id,
+                payload.text,
+                payload.role.value,
+                payload.style.value,
+                payload.color,
+                payload.cx,
+                payload.cy,
+                payload.w,
+                payload.h,
+                now,
+                now,
+            ),
+        )
+        conn.execute(
+            """UPDATE board_sketch_edges
+               SET target_kind = 'sketch', target_id = ?, updated_at = ?
+               WHERE id = ?""",
+            (jid, now, edge_id),
+        )
+        conn.execute(
+            """INSERT INTO board_sketch_edges
+               (id, board_id, source_kind, source_id, target_kind, target_id, line_style, label, created_at, updated_at)
+               VALUES (?, ?, 'sketch', ?, ?, ?, ?, '', ?, ?)""",
+            (e_jb_id, board_id, jid, orig["target_kind"], orig["target_id"], orig["line_style"], now, now),
+        )
+        conn.execute(
+            """INSERT INTO board_sketch_edges
+               (id, board_id, source_kind, source_id, target_kind, target_id, line_style, label, created_at, updated_at)
+               VALUES (?, ?, 'sketch', ?, 'sketch', ?, ?, '', ?, ?)""",
+            (e_jc_id, board_id, jid, cid, line_style, now, now),
+        )
+        conn.execute("UPDATE boards SET updated_at = ? WHERE id = ?", (now, board_id))
+        return {
+            "junction": dict(conn.execute("SELECT * FROM board_sketch_nodes WHERE id = ?", (jid,)).fetchone()),
+            "child": dict(conn.execute("SELECT * FROM board_sketch_nodes WHERE id = ?", (cid,)).fetchone()),
+            "edge_updated": dict(conn.execute("SELECT * FROM board_sketch_edges WHERE id = ?", (edge_id,)).fetchone()),
+            "edges_created": [
+                dict(conn.execute("SELECT * FROM board_sketch_edges WHERE id = ?", (e_jb_id,)).fetchone()),
+                dict(conn.execute("SELECT * FROM board_sketch_edges WHERE id = ?", (e_jc_id,)).fetchone()),
+            ],
+        }
+
+
+@router.post("/boards/{board_id}/sketch-batch", status_code=201)
+def batch_create_board_sketch(board_id: str, payload: BoardSketchBatchCreate, request: Request):
+    """預設心智圖範本產生器用：單一交易建立多個分支格／匯流點與連線。"""
+    with session(request, write=True) as conn:
+        _writable_board(conn, board_id)
+        now = utc_now()
+        temp_to_real: dict[str, str] = {}
+        created_nodes = []
+        for n in payload.nodes:
+            nid = new_id()
+            temp_to_real[n.temp_id] = nid
+            conn.execute(
+                """INSERT INTO board_sketch_nodes
+                   (id, board_id, text, role, style, color, done, x, y, w, h, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (nid, board_id, n.text, n.role.value, n.style.value, n.color, n.done, n.x, n.y, n.w, n.h, now, now),
+            )
+            created_nodes.append(dict(conn.execute("SELECT * FROM board_sketch_nodes WHERE id = ?", (nid,)).fetchone()))
+
+        created_edges = []
+        for e in payload.edges:
+            sk = e.source_kind.value
+            tk = e.target_kind.value
+            sid = temp_to_real.get(e.source_id, e.source_id) if sk == SketchEndpointKind.SKETCH.value else e.source_id
+            tid = temp_to_real.get(e.target_id, e.target_id) if tk == SketchEndpointKind.SKETCH.value else e.target_id
+            if sk != SketchEndpointKind.SKETCH.value and tk != SketchEndpointKind.SKETCH.value:
+                raise AppError(ErrorCode.VALIDATION_ERROR, "視覺連線至少一端必須是分支格或匯流點")
+            if sk == tk and sid == tid:
+                raise AppError(ErrorCode.VALIDATION_ERROR, "視覺連線不可連回自己")
+            _assert_sketch_endpoint(conn, board_id, sk, sid)
+            _assert_sketch_endpoint(conn, board_id, tk, tid)
+            eid = new_id()
+            conn.execute(
+                """INSERT INTO board_sketch_edges
+                   (id, board_id, source_kind, source_id, target_kind, target_id, line_style, label, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (eid, board_id, sk, sid, tk, tid, e.line_style.value, e.label, now, now),
+            )
+            created_edges.append(dict(conn.execute("SELECT * FROM board_sketch_edges WHERE id = ?", (eid,)).fetchone()))
+
+        conn.execute("UPDATE boards SET updated_at = ? WHERE id = ?", (now, board_id))
+        return {"nodes": created_nodes, "edges": created_edges}
+
+
+@router.post("/boards/{board_id}/transfer-sketch")
+def transfer_sketch(board_id: str, payload: BoardSketchTransferRequest, request: Request):
+    """將自由心智圖草稿升格為正式白板，或整組平移轉入既有白板。"""
+    with session(request, write=True) as conn:
+        src = _writable_board(conn, board_id)
+        now = utc_now()
+        if payload.mode == "promote":
+            conn.execute("UPDATE boards SET kind = 'board', updated_at = ? WHERE id = ?", (now, board_id))
+            return {
+                "transferred": True,
+                "mode": "promote",
+                "target_board_id": board_id,
+                "moved_nodes": 0,
+                "moved_edges": 0,
+                "moved_groups": 0,
+                "moved_notes": 0,
+                "dropped_edges": 0,
+                "source_deleted": False,
+            }
+
+        target_id = payload.target_board_id
+        if not target_id:
+            raise AppError(ErrorCode.VALIDATION_ERROR, "轉入白板時必須指定目標白板")
+        if target_id == board_id:
+            raise AppError(ErrorCode.VALIDATION_ERROR, "目標白板不可與來源草稿相同")
+        _writable_board(conn, target_id)
+
+        # 計算目標白板既有元素的下緣，讓草稿整組落在下方空位不互相遮蓋
+        target_boxes = conn.execute(
+            """SELECT x, y, COALESCE(h, 140) AS h FROM board_cards WHERE board_id = ?
+               UNION ALL SELECT x, y, COALESCE(h, 210) AS h FROM board_literatures WHERE board_id = ?
+               UNION ALL SELECT x, y, h FROM board_images WHERE board_id = ?
+               UNION ALL SELECT x, y, h FROM board_notes WHERE board_id = ?
+               UNION ALL SELECT x, y, h FROM board_groups WHERE board_id = ?
+               UNION ALL SELECT x, y, h FROM board_questions WHERE parent_board_id = ? AND archived_at IS NULL
+               UNION ALL SELECT x, y, h FROM board_sketch_nodes WHERE board_id = ?""",
+            (target_id, target_id, target_id, target_id, target_id, target_id, target_id),
+        ).fetchall()
+        if target_boxes:
+            anchor_x = min(r["x"] for r in target_boxes)
+            anchor_y = max(r["y"] + r["h"] for r in target_boxes) + 80.0
+        else:
+            anchor_x, anchor_y = 100.0, 100.0
+
+        src_boxes = conn.execute(
+            """SELECT x, y FROM board_sketch_nodes WHERE board_id = ?
+               UNION ALL SELECT x, y FROM board_groups WHERE board_id = ?
+               UNION ALL SELECT x, y FROM board_notes WHERE board_id = ?""",
+            (board_id, board_id, board_id),
+        ).fetchall()
+        if src_boxes:
+            dx = anchor_x - min(r["x"] for r in src_boxes)
+            dy = anchor_y - min(r["y"] for r in src_boxes)
+        else:
+            dx, dy = 0.0, 0.0
+
+        # 搬移時一律重配新 ID 並重對應邊端點，避免日後舊 iPad 封包套用同 ID 撞主鍵 500；
+        # 先讀後寫再刪來源列，避免 SQLite AFTER DELETE trigger 提前刪掉要搬移的連線。
+        src_nodes = conn.execute("SELECT * FROM board_sketch_nodes WHERE board_id = ?", (board_id,)).fetchall()
+        src_groups = conn.execute("SELECT * FROM board_groups WHERE board_id = ?", (board_id,)).fetchall()
+        src_notes = conn.execute("SELECT * FROM board_notes WHERE board_id = ?", (board_id,)).fetchall()
+        src_edges = conn.execute("SELECT * FROM board_sketch_edges WHERE board_id = ?", (board_id,)).fetchall()
+
+        node_id_map: dict[str, str] = {}
+        for sn in src_nodes:
+            nid = new_id()
+            node_id_map[sn["id"]] = nid
+            conn.execute(
+                """INSERT INTO board_sketch_nodes
+                   (id, board_id, text, role, style, color, done, x, y, w, h, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    nid,
+                    target_id,
+                    sn["text"],
+                    sn["role"],
+                    sn["style"],
+                    sn["color"],
+                    sn["done"],
+                    sn["x"] + dx,
+                    sn["y"] + dy,
+                    sn["w"],
+                    sn["h"],
+                    sn["created_at"],
+                    now,
+                ),
+            )
+
+        group_id_map: dict[str, str] = {}
+        for g in src_groups:
+            gid = new_id()
+            group_id_map[g["id"]] = gid
+            conn.execute(
+                """INSERT INTO board_groups (id, board_id, label, x, y, w, h, color, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (gid, target_id, g["label"], g["x"] + dx, g["y"] + dy, g["w"], g["h"], g["color"], g["created_at"]),
+            )
+
+        for nt in src_notes:
+            conn.execute(
+                """INSERT INTO board_notes (id, board_id, text, x, y, w, h, color, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    new_id(),
+                    target_id,
+                    nt["text"],
+                    nt["x"] + dx,
+                    nt["y"] + dy,
+                    nt["w"],
+                    nt["h"],
+                    nt["color"],
+                    nt["created_at"],
+                ),
+            )
+
+        # 搬移視覺連線：重對應 sketch／group 端點新 ID；若端點為 card 且不在目標白板上則捨棄並回報 dropped_edges
+        target_cards = {
+            r["card_id"] for r in conn.execute("SELECT card_id FROM board_cards WHERE board_id = ?", (target_id,))
+        }
+        moved_edges = 0
+        dropped_edges = 0
+        for e in src_edges:
+            sk, sid = e["source_kind"], e["source_id"]
+            tk, tid = e["target_kind"], e["target_id"]
+            new_sid = node_id_map.get(sid) if sk == "sketch" else (group_id_map.get(sid) if sk == "group" else (sid if sid in target_cards else None))
+            new_tid = node_id_map.get(tid) if tk == "sketch" else (group_id_map.get(tid) if tk == "group" else (tid if tid in target_cards else None))
+            if new_sid is not None and new_tid is not None:
+                conn.execute(
+                    """INSERT INTO board_sketch_edges
+                       (id, board_id, source_kind, source_id, target_kind, target_id, line_style, label, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (new_id(), target_id, sk, new_sid, tk, new_tid, e["line_style"], e["label"], e["created_at"], now),
+                )
+                moved_edges += 1
+            else:
+                dropped_edges += 1
+
+        conn.execute("DELETE FROM board_sketch_edges WHERE board_id = ?", (board_id,))
+        conn.execute("DELETE FROM board_sketch_nodes WHERE board_id = ?", (board_id,))
+        conn.execute("DELETE FROM board_groups WHERE board_id = ?", (board_id,))
+        conn.execute("DELETE FROM board_notes WHERE board_id = ?", (board_id,))
+        conn.execute("UPDATE boards SET updated_at = ? WHERE id = ?", (now, target_id))
+
+        source_deleted = False
+        if payload.delete_source:
+            has_other = (
+                conn.execute("SELECT 1 FROM board_cards WHERE board_id = ? LIMIT 1", (board_id,)).fetchone() is not None
+                or conn.execute("SELECT 1 FROM board_literatures WHERE board_id = ? LIMIT 1", (board_id,)).fetchone() is not None
+                or conn.execute("SELECT 1 FROM board_images WHERE board_id = ? LIMIT 1", (board_id,)).fetchone() is not None
+                or conn.execute("SELECT 1 FROM mind_nodes WHERE board_id = ? LIMIT 1", (board_id,)).fetchone() is not None
+                or conn.execute("SELECT 1 FROM board_questions WHERE board_id = ? OR parent_board_id = ? LIMIT 1", (board_id, board_id)).fetchone() is not None
+            )
+            if not has_other:
+                conn.execute("DELETE FROM boards WHERE id = ?", (board_id,))
+                record_tombstone(conn, "board", board_id, src["name"], now)
+                source_deleted = True
+
+        return {
+            "transferred": True,
+            "mode": "transfer",
+            "target_board_id": target_id,
+            "moved_nodes": len(src_nodes),
+            "moved_edges": moved_edges,
+            "moved_groups": len(src_groups),
+            "moved_notes": len(src_notes),
+            "dropped_edges": dropped_edges,
+            "source_deleted": source_deleted,
+        }
+
 

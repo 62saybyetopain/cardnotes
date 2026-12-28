@@ -8,20 +8,20 @@ import {
   type InternalNode,
 } from "@xyflow/react";
 
-interface Box {
+export interface Box {
   cx: number;
   cy: number;
   hw: number;
   hh: number;
 }
 
-interface Anchor {
+export interface Anchor {
   x: number;
   y: number;
   position: Position;
 }
 
-function boxOf(n: InternalNode): Box | null {
+export function boxOf(n: InternalNode): Box | null {
   const w = n.measured.width;
   const h = n.measured.height;
   if (!w || !h) return null; // 尚未量測完成
@@ -30,7 +30,7 @@ function boxOf(n: InternalNode): Box | null {
 }
 
 /** 從 from 中心朝 to 中心畫線，取與 from 外框的交點與所在邊 */
-function anchorToward(from: Box, to: Box): Anchor {
+export function anchorToward(from: Box, to: Box): Anchor {
   const dx = to.cx - from.cx;
   const dy = to.cy - from.cy;
   if (dx === 0 && dy === 0) return { x: from.cx, y: from.cy, position: Position.Right };

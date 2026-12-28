@@ -74,6 +74,16 @@ export class HttpDriver implements StorageDriver {
   createBoardNote = httpApi.createBoardNote;
   patchBoardNote = httpApi.patchBoardNote;
   deleteBoardNote = httpApi.deleteBoardNote;
+  createBoardSketchNode = httpApi.createBoardSketchNode;
+  patchBoardSketchNodes = httpApi.patchBoardSketchNodes;
+  patchBoardSketchNode = httpApi.patchBoardSketchNode;
+  deleteBoardSketchNode = httpApi.deleteBoardSketchNode;
+  createBoardSketchEdge = httpApi.createBoardSketchEdge;
+  patchBoardSketchEdge = httpApi.patchBoardSketchEdge;
+  deleteBoardSketchEdge = httpApi.deleteBoardSketchEdge;
+  branchBoardSketchEdge = httpApi.branchBoardSketchEdge;
+  batchCreateBoardSketch = httpApi.batchCreateBoardSketch;
+  transferSketch = httpApi.transferSketch;
   addLiteratureToBoard = httpApi.addLiteratureToBoard;
   patchBoardLiterature = httpApi.patchBoardLiterature;
   removeLiteratureFromBoard = httpApi.removeLiteratureFromBoard;

@@ -19,10 +19,19 @@ import type {
   BoardData,
   BoardGroup,
   BoardImage,
+  BoardKind,
   BoardLink,
   BoardLiterature,
   BoardNote,
+  BoardSketchBranchResult,
+  BoardSketchEdge,
+  BoardSketchNode,
+  BoardSketchTransferResult,
   BoardSummary,
+  SketchEndpointKind,
+  SketchLineStyle,
+  SketchNodeRole,
+  SketchNodeStyle,
   CardDetail,
   CardImpact,
   CardLiteratureRef,
@@ -183,7 +192,7 @@ export interface StorageDriver {
 
   // 白板操作
   listBoards(): Promise<{ boards: BoardSummary[] }>;
-  createBoard(name: string): Promise<BoardSummary>;
+  createBoard(name: string, kind?: BoardKind): Promise<BoardSummary>;
   renameBoard(id: string, name: string): Promise<{ id: string; name: string }>;
   deleteBoard(id: string): Promise<{ deleted: boolean }>;
   getBoard(id: string): Promise<BoardData>;
@@ -196,6 +205,111 @@ export interface StorageDriver {
   createBoardNote(board_id: string, body: { text?: string; x: number; y: number; w?: number; h?: number; color?: string }): Promise<BoardNote>;
   patchBoardNote(board_id: string, note_id: string, patch: { text?: string; x?: number; y?: number; w?: number; h?: number; color?: string }): Promise<BoardNote>;
   deleteBoardNote(board_id: string, note_id: string): Promise<{ deleted: boolean }>;
+  // 頭腦風暴分支格與視覺連線（雙端支援：SQLite 與 IndexedDB）
+  createBoardSketchNode(
+    board_id: string,
+    body: {
+      text?: string;
+      role?: SketchNodeRole;
+      style?: SketchNodeStyle;
+      color?: string;
+      done?: 0 | 1;
+      x: number;
+      y: number;
+      w?: number;
+      h?: number;
+    },
+  ): Promise<BoardSketchNode>;
+  patchBoardSketchNodes(
+    board_id: string,
+    items: { id: string; x: number; y: number; w?: number; h?: number }[],
+  ): Promise<{ updated: number }>;
+  patchBoardSketchNode(
+    board_id: string,
+    node_id: string,
+    patch: {
+      text?: string;
+      role?: SketchNodeRole;
+      style?: SketchNodeStyle;
+      color?: string;
+      done?: 0 | 1;
+      x?: number;
+      y?: number;
+      w?: number;
+      h?: number;
+    },
+  ): Promise<BoardSketchNode>;
+  deleteBoardSketchNode(board_id: string, node_id: string): Promise<{ deleted: boolean }>;
+  createBoardSketchEdge(
+    board_id: string,
+    body: {
+      source_kind: SketchEndpointKind;
+      source_id: string;
+      target_kind: SketchEndpointKind;
+      target_id: string;
+      line_style?: SketchLineStyle;
+      label?: string;
+    },
+  ): Promise<BoardSketchEdge>;
+  patchBoardSketchEdge(
+    board_id: string,
+    edge_id: string,
+    patch: {
+      source_kind?: SketchEndpointKind;
+      source_id?: string;
+      target_kind?: SketchEndpointKind;
+      target_id?: string;
+      line_style?: SketchLineStyle;
+      label?: string;
+    },
+  ): Promise<BoardSketchEdge>;
+  deleteBoardSketchEdge(board_id: string, edge_id: string): Promise<{ deleted: boolean }>;
+  branchBoardSketchEdge(
+    board_id: string,
+    edge_id: string,
+    body: {
+      jx: number;
+      jy: number;
+      cx: number;
+      cy: number;
+      text?: string;
+      role?: SketchNodeRole;
+      style?: SketchNodeStyle;
+      color?: string;
+      w?: number;
+      h?: number;
+      line_style?: SketchLineStyle;
+    },
+  ): Promise<BoardSketchBranchResult>;
+  batchCreateBoardSketch(
+    board_id: string,
+    body: {
+      nodes: {
+        temp_id: string;
+        text?: string;
+        role?: SketchNodeRole;
+        style?: SketchNodeStyle;
+        color?: string;
+        done?: 0 | 1;
+        x: number;
+        y: number;
+        w?: number;
+        h?: number;
+      }[];
+      edges: {
+        source_kind?: SketchEndpointKind;
+        source_id: string;
+        target_kind?: SketchEndpointKind;
+        target_id: string;
+        line_style?: SketchLineStyle;
+        label?: string;
+      }[];
+    },
+  ): Promise<{ nodes: BoardSketchNode[]; edges: BoardSketchEdge[] }>;
+  transferSketch(
+    board_id: string,
+    body: { mode: "transfer" | "promote"; target_board_id?: string | null; delete_source?: boolean },
+  ): Promise<BoardSketchTransferResult>;
   // 白板文獻節點（僅電腦端）：Dexie 端寫入丟 UNSUPPORTED_ON_DEXIE
   addLiteratureToBoard(board_id: string, body: { literature_id: string; x: number; y: number; w?: number; h?: number }): Promise<BoardLiterature>;
   patchBoardLiterature(board_id: string, literature_id: string, patch: { x?: number; y?: number; w?: number; h?: number }): Promise<BoardLiterature>;

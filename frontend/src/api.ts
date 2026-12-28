@@ -18,9 +18,14 @@ import type {
   BoardData,
   BoardGroup,
   BoardImage,
+  BoardKind,
   BoardLink,
   BoardLiterature,
   BoardNote,
+  BoardSketchBranchResult,
+  BoardSketchEdge,
+  BoardSketchNode,
+  BoardSketchTransferResult,
   BoardChildrenMode,
   BoardDeletePreview,
   BoardRecommendations,
@@ -31,6 +36,10 @@ import type {
   QuestionRelation,
   QuestionRelationEdge,
   QuestionRelationType,
+  SketchEndpointKind,
+  SketchLineStyle,
+  SketchNodeRole,
+  SketchNodeStyle,
   CardDetail,
   CardImpact,
   CardLiteratureRef,
@@ -271,7 +280,8 @@ export const httpApi = {
   }) => request<ConceptGraphResponse>("GET", `/graph/concepts${qs(p)}`),
   // boards
   listBoards: () => request<{ boards: BoardSummary[] }>("GET", "/boards"),
-  createBoard: (name: string) => request<BoardSummary>("POST", "/boards", { name }),
+  createBoard: (name: string, kind: BoardKind = "board") =>
+    request<BoardSummary>("POST", "/boards", { name, kind }),
   renameBoard: (id: string, name: string) => request<{ id: string; name: string }>("PATCH", `/boards/${id}`, { name }),
   // opts 只有電腦端（問題白板）認得；Dexie 的 deleteBoard 只收 id，但 Dexie 沒有問題白板，不傳 opts 就是預設行為。
   // 底下有問題白板又沒傳 children 時，後端回 IN_USE 並列出子問題，不會默默刪掉
@@ -351,6 +361,113 @@ export const httpApi = {
   ) => request<BoardNote>("PATCH", `/boards/${board_id}/notes/${note_id}`, patch),
   deleteBoardNote: (board_id: string, note_id: string) =>
     request<{ deleted: boolean }>("DELETE", `/boards/${board_id}/notes/${note_id}`),
+  // 頭腦風暴分支格與視覺連線：雙端支援（SQLite 與 IndexedDB）。新增方法時 driver.ts／httpDriver.ts／indexedDbDriver.ts 必須同步
+  createBoardSketchNode: (
+    board_id: string,
+    body: {
+      text?: string;
+      role?: SketchNodeRole;
+      style?: SketchNodeStyle;
+      color?: string;
+      done?: 0 | 1;
+      x: number;
+      y: number;
+      w?: number;
+      h?: number;
+    },
+  ) => request<BoardSketchNode>("POST", `/boards/${board_id}/sketch-nodes`, body),
+  patchBoardSketchNodes: (
+    board_id: string,
+    items: { id: string; x: number; y: number; w?: number; h?: number }[],
+  ) => request<{ updated: number }>("PATCH", `/boards/${board_id}/sketch-nodes`, { items }),
+  patchBoardSketchNode: (
+    board_id: string,
+    node_id: string,
+    patch: {
+      text?: string;
+      role?: SketchNodeRole;
+      style?: SketchNodeStyle;
+      color?: string;
+      done?: 0 | 1;
+      x?: number;
+      y?: number;
+      w?: number;
+      h?: number;
+    },
+  ) => request<BoardSketchNode>("PATCH", `/boards/${board_id}/sketch-nodes/${node_id}`, patch),
+  deleteBoardSketchNode: (board_id: string, node_id: string) =>
+    request<{ deleted: boolean }>("DELETE", `/boards/${board_id}/sketch-nodes/${node_id}`),
+  createBoardSketchEdge: (
+    board_id: string,
+    body: {
+      source_kind: SketchEndpointKind;
+      source_id: string;
+      target_kind: SketchEndpointKind;
+      target_id: string;
+      line_style?: SketchLineStyle;
+      label?: string;
+    },
+  ) => request<BoardSketchEdge>("POST", `/boards/${board_id}/sketch-edges`, body),
+  patchBoardSketchEdge: (
+    board_id: string,
+    edge_id: string,
+    patch: {
+      source_kind?: SketchEndpointKind;
+      source_id?: string;
+      target_kind?: SketchEndpointKind;
+      target_id?: string;
+      line_style?: SketchLineStyle;
+      label?: string;
+    },
+  ) => request<BoardSketchEdge>("PATCH", `/boards/${board_id}/sketch-edges/${edge_id}`, patch),
+  deleteBoardSketchEdge: (board_id: string, edge_id: string) =>
+    request<{ deleted: boolean }>("DELETE", `/boards/${board_id}/sketch-edges/${edge_id}`),
+  branchBoardSketchEdge: (
+    board_id: string,
+    edge_id: string,
+    body: {
+      jx: number;
+      jy: number;
+      cx: number;
+      cy: number;
+      text?: string;
+      role?: SketchNodeRole;
+      style?: SketchNodeStyle;
+      color?: string;
+      w?: number;
+      h?: number;
+      line_style?: SketchLineStyle;
+    },
+  ) => request<BoardSketchBranchResult>("POST", `/boards/${board_id}/sketch-edges/${edge_id}/branch`, body),
+  batchCreateBoardSketch: (
+    board_id: string,
+    body: {
+      nodes: {
+        temp_id: string;
+        text?: string;
+        role?: SketchNodeRole;
+        style?: SketchNodeStyle;
+        color?: string;
+        done?: 0 | 1;
+        x: number;
+        y: number;
+        w?: number;
+        h?: number;
+      }[];
+      edges: {
+        source_kind?: SketchEndpointKind;
+        source_id: string;
+        target_kind?: SketchEndpointKind;
+        target_id: string;
+        line_style?: SketchLineStyle;
+        label?: string;
+      }[];
+    },
+  ) => request<{ nodes: BoardSketchNode[]; edges: BoardSketchEdge[] }>("POST", `/boards/${board_id}/sketch-batch`, body),
+  transferSketch: (
+    board_id: string,
+    body: { mode: "transfer" | "promote"; target_board_id?: string | null; delete_source?: boolean },
+  ) => request<BoardSketchTransferResult>("POST", `/boards/${board_id}/transfer-sketch`, body),
   // 白板文獻節點：僅電腦端 SQLite。新增方法時 driver.ts／httpDriver.ts／indexedDbDriver.ts 要同步
   addLiteratureToBoard: (board_id: string, body: { literature_id: string; x: number; y: number; w?: number; h?: number }) =>
     request<BoardLiterature>("POST", `/boards/${board_id}/literatures`, body),
@@ -413,6 +530,8 @@ export const httpApi = {
       image_links_pruned: number;
       relation_patterns_pruned: number; // 對齊 cards.py::sync_overwrite：保留本機句型時被捨棄的筆數
       mind_nodes_pruned: number;
+      sketch_nodes_pruned: number;
+      sketch_edges_pruned: number;
       anatomy_pin_cards_pruned: number;
     }>(
       "POST",

@@ -618,6 +618,102 @@ def _ensure_board_mindmap_title(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE boards ADD COLUMN mindmap_title TEXT NOT NULL DEFAULT ''")
 
 
+def _ensure_board_kind(conn: sqlite3.Connection) -> None:
+    """boards.kind：區分正式白板（board）與網頁端自由心智圖草稿倉庫容器（sketch）。不升 SCHEMA_VERSION。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(boards)")}
+    if "kind" not in cols:
+        conn.execute(
+            "ALTER TABLE boards ADD COLUMN kind TEXT NOT NULL DEFAULT 'board' "
+            "CHECK (kind IN ('board', 'sketch'))"
+        )
+
+
+# 自由心智圖分支格與視覺連線：獨立於靈感筆記（board_notes）與卡片語意連結（links）。
+# 注意 SQLite 的 ON DELETE CASCADE 不會觸發子表（board_cards）的 AFTER DELETE trigger，
+# 因此除了 board_cards／board_groups／board_sketch_nodes 的清理 trigger 外，必須再掛 trg_cards_drop_sketch_edges。
+# @depends-on schemas.py::SketchNodeRole／SketchNodeStyle／SketchEndpointKind／SketchLineStyle
+# @depends-on boards.py / cards.py::sync_export／sync_diff／sync_overwrite／sync_apply
+# @depends-on frontend types.ts::BoardSketchNode／BoardSketchEdge
+BOARD_SKETCH_DDL = """
+CREATE TABLE IF NOT EXISTS board_sketch_nodes (
+    id         TEXT PRIMARY KEY,
+    board_id   TEXT NOT NULL REFERENCES boards (id) ON DELETE CASCADE,
+    text       TEXT NOT NULL DEFAULT '',
+    role       TEXT NOT NULL DEFAULT 'idea'
+               CHECK (role IN ('idea', 'goal', 'action', 'question', 'risk', 'decision', 'junction')),
+    style      TEXT NOT NULL DEFAULT 'box'
+               CHECK (style IN ('box', 'minimal')),
+    color      TEXT NOT NULL DEFAULT 'slate',
+    done       INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1)),
+    x          REAL NOT NULL,
+    y          REAL NOT NULL,
+    w          REAL NOT NULL CHECK (w > 0),
+    h          REAL NOT NULL CHECK (h > 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_board_sketch_nodes_board ON board_sketch_nodes (board_id);
+
+CREATE TABLE IF NOT EXISTS board_sketch_edges (
+    id          TEXT PRIMARY KEY,
+    board_id    TEXT NOT NULL REFERENCES boards (id) ON DELETE CASCADE,
+    source_kind TEXT NOT NULL CHECK (source_kind IN ('sketch', 'card', 'group')),
+    source_id   TEXT NOT NULL,
+    target_kind TEXT NOT NULL CHECK (target_kind IN ('sketch', 'card', 'group')),
+    target_id   TEXT NOT NULL,
+    line_style  TEXT NOT NULL DEFAULT 'smoothstep'
+                CHECK (line_style IN ('smoothstep', 'straight', 'bezier')),
+    label       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    CHECK (source_kind = 'sketch' OR target_kind = 'sketch'),
+    CHECK (NOT (source_kind = target_kind AND source_id = target_id))
+);
+CREATE INDEX IF NOT EXISTS idx_board_sketch_edges_board ON board_sketch_edges (board_id);
+CREATE INDEX IF NOT EXISTS idx_board_sketch_edges_src ON board_sketch_edges (source_kind, source_id);
+CREATE INDEX IF NOT EXISTS idx_board_sketch_edges_tgt ON board_sketch_edges (target_kind, target_id);
+
+CREATE TRIGGER IF NOT EXISTS trg_board_sketch_nodes_drop_edges
+AFTER DELETE ON board_sketch_nodes
+BEGIN
+    DELETE FROM board_sketch_edges
+    WHERE board_id = OLD.board_id
+      AND ((source_kind = 'sketch' AND source_id = OLD.id)
+        OR (target_kind = 'sketch' AND target_id = OLD.id));
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_board_groups_drop_sketch_edges
+AFTER DELETE ON board_groups
+BEGIN
+    DELETE FROM board_sketch_edges
+    WHERE board_id = OLD.board_id
+      AND ((source_kind = 'group' AND source_id = OLD.id)
+        OR (target_kind = 'group' AND target_id = OLD.id));
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_board_cards_drop_sketch_edges
+AFTER DELETE ON board_cards
+BEGIN
+    DELETE FROM board_sketch_edges
+    WHERE board_id = OLD.board_id
+      AND ((source_kind = 'card' AND source_id = OLD.card_id)
+        OR (target_kind = 'card' AND target_id = OLD.card_id));
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_cards_drop_sketch_edges
+AFTER DELETE ON cards
+BEGIN
+    DELETE FROM board_sketch_edges
+    WHERE (source_kind = 'card' AND source_id = OLD.id)
+       OR (target_kind = 'card' AND target_id = OLD.id);
+END;
+"""
+
+
+def _ensure_board_sketch(conn: sqlite3.Connection) -> None:
+    conn.executescript(BOARD_SKETCH_DDL)
+
+
 # 問題白板之間的人工關聯（與 board_questions.parent_board_id 的「思考路徑」分開，不改變父子結構）。
 # 單一來源在此，不寫進 schema.sql；每次啟動 IF NOT EXISTS 補表，不升 SCHEMA_VERSION。
 # relation_type 的值必須等於 schemas.QuestionRelationType、前端 types.ts::QUESTION_RELATION_TYPES。
@@ -951,6 +1047,8 @@ def init_db(db_path: Path) -> None:
         _ensure_board_questions(conn)
         _ensure_mind_nodes(conn)
         _ensure_board_mindmap_title(conn)
+        _ensure_board_kind(conn)
+        _ensure_board_sketch(conn)
         _ensure_question_relations(conn)
         _ensure_sync_tombstones(conn)
         _ensure_activity_tables(conn)

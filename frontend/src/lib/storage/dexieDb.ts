@@ -4,8 +4,11 @@ import Dexie, { type Table } from "dexie";
 import type {
   Axis,
   BoardGroup,
+  BoardKind,
   BoardNote,
   BoardQuestion,
+  BoardSketchEdge,
+  BoardSketchNode,
   CardType,
   CurationStatus,
   DailyStatus,
@@ -50,6 +53,7 @@ export interface DbCardTag {
 export interface DbBoard {
   id: string;
   name: string;
+  kind?: BoardKind; // 非索引欄位，Dexie 不需要升版；舊資料視為 'board'
   mindmap_title?: string;
   created_at?: string;
   updated_at?: string;
@@ -147,6 +151,8 @@ export class CardboardDatabase extends Dexie {
   board_cards!: Table<DbBoardCard, number>;
   board_groups!: Table<BoardGroup, string>;
   board_notes!: Table<BoardNote, string>;
+  board_sketch_nodes!: Table<BoardSketchNode, string>;
+  board_sketch_edges!: Table<BoardSketchEdge, string>;
   media!: Table<DbMedia, string>;
   daily_streams!: Table<DbDailyStream, string>;
   daily_stream_cards!: Table<DbDailyStreamCard, number>;
@@ -206,6 +212,11 @@ export class CardboardDatabase extends Dexie {
     });
     this.version(8).stores({
       sync_tombstones: "key, entity_type, deleted_at",
+    });
+    // v9：新增頭腦風暴分支格與視覺連線資料表
+    this.version(9).stores({
+      board_sketch_nodes: "id, board_id",
+      board_sketch_edges: "id, board_id, [source_kind+source_id], [target_kind+target_id]",
     });
   }
 }

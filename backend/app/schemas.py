@@ -342,12 +342,163 @@ class BoardLiteraturePatch(BaseModel):
     h: Optional[Size] = None
 
 
+class BoardKind(str, Enum):
+    """值必須等於 db.py::_ensure_board_kind 的 kind CHECK 清單。"""
+
+    BOARD = "board"
+    SKETCH = "sketch"
+
+
 class BoardCreate(BaseModel):
     name: Name
+    kind: BoardKind = BoardKind.BOARD
 
 
 class BoardPatch(BaseModel):
     name: Name
+
+
+SKETCH_TEXT_MAX = 1000
+SKETCH_LABEL_MAX = 80
+SKETCH_DEFAULT_W = 180.0
+SKETCH_DEFAULT_H = 56.0
+SKETCH_JUNCTION_SIZE = 14.0
+
+
+class SketchNodeRole(str, Enum):
+    IDEA = "idea"
+    GOAL = "goal"
+    ACTION = "action"
+    QUESTION = "question"
+    RISK = "risk"
+    DECISION = "decision"
+    JUNCTION = "junction"
+
+
+class SketchNodeStyle(str, Enum):
+    BOX = "box"
+    MINIMAL = "minimal"
+
+
+class SketchEndpointKind(str, Enum):
+    SKETCH = "sketch"
+    CARD = "card"
+    GROUP = "group"
+
+
+class SketchLineStyle(str, Enum):
+    SMOOTHSTEP = "smoothstep"
+    STRAIGHT = "straight"
+    BEZIER = "bezier"
+
+
+class BoardSketchNodeCreate(BaseModel):
+    text: str = Field("", max_length=SKETCH_TEXT_MAX)
+    role: SketchNodeRole = SketchNodeRole.IDEA
+    style: SketchNodeStyle = SketchNodeStyle.BOX
+    color: str = Field("slate", max_length=32)
+    done: int = Field(0, ge=0, le=1)
+    x: Coord
+    y: Coord
+    w: Size = SKETCH_DEFAULT_W
+    h: Size = SKETCH_DEFAULT_H
+
+
+class BoardSketchNodePatch(BaseModel):
+    text: Optional[str] = Field(None, max_length=SKETCH_TEXT_MAX)
+    role: Optional[SketchNodeRole] = None
+    style: Optional[SketchNodeStyle] = None
+    color: Optional[str] = Field(None, max_length=32)
+    done: Optional[int] = Field(None, ge=0, le=1)
+    x: Optional[Coord] = None
+    y: Optional[Coord] = None
+    w: Optional[Size] = None
+    h: Optional[Size] = None
+
+
+class BoardSketchNodePos(BaseModel):
+    id: Id
+    x: Coord
+    y: Coord
+    w: Optional[Size] = None
+    h: Optional[Size] = None
+
+
+class BoardSketchNodesPatch(BaseModel):
+    items: list[BoardSketchNodePos] = Field(min_length=1, max_length=500)
+
+
+class BoardSketchEdgeCreate(BaseModel):
+    source_kind: SketchEndpointKind
+    source_id: Id
+    target_kind: SketchEndpointKind
+    target_id: Id
+    line_style: SketchLineStyle = SketchLineStyle.SMOOTHSTEP
+    label: str = Field("", max_length=SKETCH_LABEL_MAX)
+
+    @model_validator(mode="after")
+    def _check_endpoints(self) -> "BoardSketchEdgeCreate":
+        if self.source_kind != SketchEndpointKind.SKETCH and self.target_kind != SketchEndpointKind.SKETCH:
+            raise ValueError("視覺連線至少一端必須是分支格或匯流點")
+        if self.source_kind == self.target_kind and self.source_id == self.target_id:
+            raise ValueError("視覺連線不可連回自己")
+        return self
+
+
+class BoardSketchEdgePatch(BaseModel):
+    source_kind: Optional[SketchEndpointKind] = None
+    source_id: Optional[Id] = None
+    target_kind: Optional[SketchEndpointKind] = None
+    target_id: Optional[Id] = None
+    line_style: Optional[SketchLineStyle] = None
+    label: Optional[str] = Field(None, max_length=SKETCH_LABEL_MAX)
+
+
+class BoardSketchEdgeBranch(BaseModel):
+    jx: Coord
+    jy: Coord
+    cx: Coord
+    cy: Coord
+    text: str = Field("", max_length=SKETCH_TEXT_MAX)
+    role: SketchNodeRole = SketchNodeRole.IDEA
+    style: SketchNodeStyle = SketchNodeStyle.BOX
+    color: str = Field("slate", max_length=32)
+    w: Size = SKETCH_DEFAULT_W
+    h: Size = SKETCH_DEFAULT_H
+    line_style: Optional[SketchLineStyle] = None
+
+
+class BoardSketchBatchNodeItem(BaseModel):
+    temp_id: Id
+    text: str = Field("", max_length=SKETCH_TEXT_MAX)
+    role: SketchNodeRole = SketchNodeRole.IDEA
+    style: SketchNodeStyle = SketchNodeStyle.BOX
+    color: str = Field("slate", max_length=32)
+    done: int = Field(0, ge=0, le=1)
+    x: Coord
+    y: Coord
+    w: Size = SKETCH_DEFAULT_W
+    h: Size = SKETCH_DEFAULT_H
+
+
+class BoardSketchBatchEdgeItem(BaseModel):
+    source_kind: SketchEndpointKind = SketchEndpointKind.SKETCH
+    source_id: Id
+    target_kind: SketchEndpointKind = SketchEndpointKind.SKETCH
+    target_id: Id
+    line_style: SketchLineStyle = SketchLineStyle.SMOOTHSTEP
+    label: str = Field("", max_length=SKETCH_LABEL_MAX)
+
+
+class BoardSketchBatchCreate(BaseModel):
+    nodes: list[BoardSketchBatchNodeItem] = Field(min_length=1, max_length=200)
+    edges: list[BoardSketchBatchEdgeItem] = Field(default_factory=list, max_length=400)
+
+
+class BoardSketchTransferRequest(BaseModel):
+    mode: str = Field("transfer", pattern="^(transfer|promote)$")
+    target_board_id: Optional[Id] = None
+    delete_source: bool = True
 
 
 EDGE_LABEL_MAX = 40
@@ -479,6 +630,7 @@ class SyncLinkItem(BaseModel):
 class SyncBoardItem(BaseModel):
     id: Id
     name: str
+    kind: Optional[BoardKind] = None  # None＝舊封包未含此欄，覆蓋時沿用本機既有 kind 或預設 'board'
     mindmap_title: Optional[str] = None
     created_at: Optional[str] = None  # None＝封包沒帶（iPad 封包、舊備份）：覆蓋時沿用本機同一塊白板的時間戳
     updated_at: Optional[str] = None
@@ -543,6 +695,43 @@ class SyncBoardNoteItem(BaseModel):
     h: Optional[float] = Field(None, gt=0)  # None＝舊封包沒有高度，套用時用預設高度
     color: str = "amber"
     created_at: Optional[str] = None
+
+
+class SyncBoardSketchNodeItem(BaseModel):
+    id: Id
+    board_id: Id
+    text: str = ""
+    role: SketchNodeRole = SketchNodeRole.IDEA
+    style: SketchNodeStyle = SketchNodeStyle.BOX
+    color: str = "slate"
+    done: int = Field(0, ge=0, le=1)
+    x: Coord
+    y: Coord
+    w: Size
+    h: Size
+    created_at: str
+    updated_at: str
+
+
+class SyncBoardSketchEdgeItem(BaseModel):
+    id: Id
+    board_id: Id
+    source_kind: SketchEndpointKind
+    source_id: Id
+    target_kind: SketchEndpointKind
+    target_id: Id
+    line_style: SketchLineStyle = SketchLineStyle.SMOOTHSTEP
+    label: str = Field("", max_length=SKETCH_LABEL_MAX)
+    created_at: str
+    updated_at: str
+
+    @model_validator(mode="after")
+    def _check_endpoints(self) -> "SyncBoardSketchEdgeItem":
+        if self.source_kind != SketchEndpointKind.SKETCH and self.target_kind != SketchEndpointKind.SKETCH:
+            raise ValueError("視覺連線至少一端必須是分支格或匯流點")
+        if self.source_kind == self.target_kind and self.source_id == self.target_id:
+            raise ValueError("視覺連線不可連回自己")
+        return self
 
 
 class SyncBoardQuestionItem(BaseModel):
@@ -827,6 +1016,11 @@ class SyncPackage(BaseModel):
     # None＝封包不含白板圖片（舊備份、iPad 封包），覆蓋時要保留本機原有的；與「空清單＝圖片被清空」不同；兩欄必須同進同出
     board_images: Optional[list[SyncBoardImageItem]] = None
     board_image_links: Optional[list[SyncBoardImageLinkItem]] = None
+    # None＝舊封包不含頭腦風暴分支格與視覺連線，覆蓋時保留本機既有資料；兩欄必須同進同出
+    board_sketch_nodes: Optional[list[SyncBoardSketchNodeItem]] = None
+    board_sketch_edges: Optional[list[SyncBoardSketchEdgeItem]] = None
+    # 明確標示哪些白板的自由心智圖／分組框／便利貼集合參與差異比對（含被清空的容器）；None 時由節點／連線推導
+    sketch_board_ids: Optional[list[Id]] = None
     # None＝封包不含文獻（舊備份、iPad 封包），覆蓋時要保留本機原有的；與「空資料＝文獻被清空」不同
     literature: Optional[SyncLiteratureBundle] = None
     # None＝舊封包不含心智圖節點，覆蓋時保留本機既有心智圖並修剪已消失白板的孤兒節點
@@ -879,6 +1073,12 @@ class SyncPackage(BaseModel):
             raise ValueError("board_images 與 board_image_links 必須同時提供或同時省略")
         return self
 
+    @model_validator(mode="after")
+    def _sketch_pair(self) -> "SyncPackage":
+        if (self.board_sketch_nodes is None) != (self.board_sketch_edges is None):
+            raise ValueError("board_sketch_nodes 與 board_sketch_edges 必須同時提供或同時省略")
+        return self
+
 
 class SyncSaveFileRequest(BaseModel):
     target_path: str = Field(min_length=1, max_length=1000)
@@ -912,6 +1112,8 @@ class SyncApplyRequest(BaseModel):
     links_to_update: list[SyncLinkItem] = []
     mindmap_board_ids_to_apply: list[Id] = []
     mindmap_expected_updated_at: dict[str, str] = {}
+    sketch_board_ids_to_apply: list[Id] = []
+    sketch_expected_versions: dict[str, str] = {}
     tombstones_to_apply: list[SyncTombstoneItem] = []
     package: SyncPackage
 

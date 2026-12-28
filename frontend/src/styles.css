@@ -1997,3 +1997,557 @@ summary .add { float: right; border: 0; background: transparent; }
 .anatomy-float-resize-sw:hover, .anatomy-float-resize-se:hover { opacity: 1; }
 
 
+
+/* ============================================================
+   頭腦風暴分支格、視覺連線、卡片參照膠囊與網頁自由心智圖倉庫
+   ============================================================ */
+.sketch-handle {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  border: 1.5px solid var(--panel);
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.sketch-node:hover .sketch-handle,
+.sketch-node.selected .sketch-handle,
+.sketch-junction:hover .sketch-handle,
+.sketch-junction.selected .sketch-handle,
+.group-node:hover .group-sketch-handle,
+.group-node.selected .group-sketch-handle,
+.card-ref-node:hover .sketch-handle {
+  opacity: 0.72;
+}
+.sketch-handle:hover {
+  opacity: 1 !important;
+  transform: scale(1.25);
+}
+.sketch-handle-dot {
+  width: 6px;
+  height: 6px;
+}
+.group-sketch-handle {
+  z-index: 4;
+}
+
+.sketch-node {
+  --sk-accent: #64748b;
+  --sk-bg: var(--panel);
+  --sk-border: color-mix(in srgb, var(--sk-accent) 55%, var(--line));
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 100px;
+  min-height: 36px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  background: var(--sk-bg);
+  border: 1.5px solid var(--sk-border);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  color: var(--text);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.sketch-node.sketch-color-slate { --sk-accent: #64748b; }
+.sketch-node.sketch-color-blue { --sk-accent: #3b82f6; }
+.sketch-node.sketch-color-green { --sk-accent: #10b981; }
+.sketch-node.sketch-color-amber { --sk-accent: #f59e0b; }
+.sketch-node.sketch-color-purple { --sk-accent: #8b5cf6; }
+.sketch-node.sketch-color-rose { --sk-accent: #f43f5e; }
+
+.sketch-node:not(.is-minimal) {
+  border-left: 4px solid var(--sk-accent);
+  background: color-mix(in srgb, var(--sk-accent) 7%, var(--panel));
+}
+.sketch-node.is-minimal {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  padding: 4px 8px;
+}
+.sketch-node.is-minimal:hover {
+  border-color: color-mix(in srgb, var(--sk-accent) 45%, transparent);
+  border-style: dashed;
+}
+.sketch-node.selected {
+  border-color: var(--sk-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--sk-accent) 28%, transparent), 0 6px 18px rgba(0, 0, 0, 0.12);
+}
+.sketch-node.is-minimal.selected {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--sk-accent) 6%, var(--panel));
+}
+.sketch-node.is-done .sketch-node-text {
+  text-decoration: line-through;
+  opacity: 0.62;
+}
+
+.sketch-node-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+}
+.sketch-role-icon {
+  font-size: 13px;
+  color: var(--sk-accent);
+  flex-shrink: 0;
+  user-select: none;
+}
+.sketch-done-check {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  accent-color: var(--sk-accent);
+  cursor: pointer;
+}
+.sketch-node-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: hidden;
+}
+.sketch-node-input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  resize: none;
+  border: 1px solid var(--sk-accent);
+  border-radius: 6px;
+  padding: 4px 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  outline: none;
+}
+
+.sketch-resizer-line {
+  border-color: var(--accent) !important;
+}
+.sketch-resizer-handle {
+  width: 8px !important;
+  height: 8px !important;
+  border-radius: 2px !important;
+  background: var(--panel) !important;
+  border: 1.5px solid var(--accent) !important;
+}
+
+.sketch-floating-bar {
+  position: absolute;
+  bottom: calc(100% + 26px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.18);
+  z-index: 40;
+  white-space: nowrap;
+}
+.sketch-role-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.sketch-bar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+.sketch-bar-btn:hover {
+  background: var(--accent-soft);
+}
+.sketch-bar-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.sketch-bar-btn.danger {
+  color: var(--danger);
+}
+.sketch-bar-btn.danger:hover {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+.sketch-bar-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--line);
+  margin: 0 2px;
+}
+.sketch-color-dots {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 2px;
+}
+.sketch-swatch {
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  padding: 0;
+  cursor: pointer;
+}
+.sketch-swatch.active {
+  border-color: var(--text);
+  transform: scale(1.15);
+}
+.sketch-swatch.swatch-slate { background: #64748b; }
+.sketch-swatch.swatch-blue { background: #3b82f6; }
+.sketch-swatch.swatch-green { background: #10b981; }
+.sketch-swatch.swatch-amber { background: #f59e0b; }
+.sketch-swatch.swatch-purple { background: #8b5cf6; }
+.sketch-swatch.swatch-rose { background: #f43f5e; }
+
+.sketch-plus-btn {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: var(--panel);
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  z-index: 30;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+}
+.sketch-plus-btn:hover {
+  background: var(--accent);
+  color: #fff;
+}
+.sketch-plus-top { top: -24px; left: 50%; transform: translateX(-50%); }
+.sketch-plus-right { right: -24px; top: 50%; transform: translateY(-50%); }
+.sketch-plus-bottom { bottom: -24px; left: 50%; transform: translateX(-50%); }
+.sketch-plus-left { left: -24px; top: 50%; transform: translateY(-50%); }
+
+.sketch-junction {
+  position: relative;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--accent);
+  border: 2px solid var(--panel);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  box-sizing: border-box;
+  cursor: move;
+}
+.sketch-junction.selected {
+  box-shadow: 0 0 0 3px var(--accent-soft), 0 0 0 1.5px var(--accent);
+}
+.sketch-junction-del {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid var(--danger);
+  background: var(--panel);
+  color: var(--danger);
+  font-size: 10px;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+}
+
+.sketch-edge-path {
+  stroke: var(--muted) !important;
+  stroke-width: 1.8px !important;
+}
+.sketch-edge-path.selected {
+  stroke: var(--accent) !important;
+  stroke-width: 2.5px !important;
+}
+.sketch-edge-overlay {
+  position: absolute;
+  pointer-events: all;
+  z-index: 35;
+}
+.sketch-edge-label {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+  white-space: nowrap;
+}
+.sketch-edge-bar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 5px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+}
+.sketch-edge-btn {
+  height: 22px;
+  min-width: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sketch-edge-btn:hover {
+  background: var(--accent-soft);
+}
+.sketch-edge-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+}
+.sketch-edge-btn.plus {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+  font-size: 14px;
+}
+.sketch-edge-btn.danger {
+  color: var(--danger);
+}
+.sketch-edge-label-input {
+  width: 96px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11px;
+  outline: none;
+}
+
+.card-ref-node {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+.card-ref-node:hover,
+.card-ref-node.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+}
+.card-ref-icon {
+  color: var(--accent);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.card-ref-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sketch-template-menu-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.sketch-template-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 220px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.2);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sketch-template-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.sketch-template-item:hover {
+  background: var(--accent-soft);
+}
+.sketch-template-item strong {
+  font-size: 12.5px;
+}
+.sketch-template-item span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.sketch-warehouse {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+}
+.sketch-warehouse-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 24px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.sketch-warehouse-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sketch-warehouse-header h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+.sketch-warehouse-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sketch-warehouse-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sketch-warehouse-section-head h3 {
+  margin: 0;
+  font-size: 14px;
+}
+.sketch-warehouse-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 12px;
+}
+.sketch-warehouse-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sketch-warehouse-card-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sketch-warehouse-card-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+.sketch-warehouse-card-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: auto;
+}
+.sketch-canvas-shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.sketch-canvas-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  flex-wrap: wrap;
+}
+.sketch-canvas-title {
+  font-weight: 700;
+  font-size: 14px;
+  margin-right: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sketch-canvas-wrap {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+.sketch-draft-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--accent) 4%, var(--panel));
+  margin: 4px 0;
+}
+.sketch-draft-actions {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.sketch-draft-actions button {
+  font-size: 11px;
+  padding: 2px 6px;
+}

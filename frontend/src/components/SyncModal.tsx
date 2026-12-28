@@ -40,6 +40,10 @@ import {
 import { getPreferredDriverType, storage } from "../lib/storage";
 import {
   CARD_TYPE_LABELS,
+  type BoardGroup,
+  type BoardNote,
+  type BoardSketchEdge,
+  type BoardSketchNode,
   type CardDetail,
   type CardType,
   type DailyStreamCardSyncItem,
@@ -51,6 +55,7 @@ import {
   type SyncMindmapTitleDiff,
   type SyncMindNodeDiff,
   type SyncPackage,
+  type SyncSketchBoardDiff,
 } from "../types";
 
 type ExtendedCardDiff = SyncCardDiff & {
@@ -129,6 +134,38 @@ interface IpadSyncBaseline {
   stream_signatures?: Record<string, string>;
   mind_node_signatures?: Record<string, string>;
   board_mindmap_titles?: Record<string, string>;
+  sketch_board_signatures?: Record<string, string>;
+}
+
+function sketchBoardSignature(
+  boardKind: string,
+  boardId: string,
+  nodes: BoardSketchNode[] = [],
+  edges: BoardSketchEdge[] = [],
+  groups: BoardGroup[] = [],
+  notes: BoardNote[] = [],
+): string {
+  const nStr = nodes
+    .filter((n) => n.board_id === boardId)
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((n) => `${n.id}:${n.updated_at}:${n.text}:${n.role}:${n.style}:${n.color}:${n.done ? 1 : 0}:${Math.round(n.x)},${Math.round(n.y)},${Math.round(n.w)},${Math.round(n.h)}`)
+    .join(";");
+  const eStr = edges
+    .filter((e) => e.board_id === boardId)
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((e) => `${e.id}:${e.updated_at}:${e.source_kind}:${e.source_id}->${e.target_kind}:${e.target_id}:${e.line_style}:${e.label}`)
+    .join(";");
+  const gStr = groups
+    .filter((g) => g.board_id === boardId)
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((g) => `${g.id}:${g.label}:${g.color}:${Math.round(g.x)},${Math.round(g.y)},${Math.round(g.w)},${Math.round(g.h)}`)
+    .join(";");
+  const ntStr = notes
+    .filter((nt) => nt.board_id === boardId)
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((nt) => `${nt.id}:${nt.text}:${nt.color}:${Math.round(nt.x)},${Math.round(nt.y)},${Math.round(nt.w)},${Math.round(nt.h ?? 420)}`)
+    .join(";");
+  return `${boardKind}|N[${nStr}]|E[${eStr}]|G[${gStr}]|T[${ntStr}]`;
 }
 
 function mindNodeSignature(n: MindNodeSyncItem): string {
@@ -212,10 +249,16 @@ async function saveIpadBaseline(pkg: SyncPackage): Promise<IpadSyncBaseline> {
     mindNodeSigs[mn.id] = mindNodeSignature(mn);
   }
   const boardMindmapTitles: Record<string, string> = {};
+  const sketchBoardSigs: Record<string, string> = {};
+  const sns = pkg.board_sketch_nodes ?? [];
+  const ses = pkg.board_sketch_edges ?? [];
+  const bgs = pkg.board_groups ?? [];
+  const bns = pkg.board_notes ?? [];
   for (const b of pkg.boards ?? []) {
     if (b.mindmap_title !== undefined) {
       boardMindmapTitles[b.id] = b.mindmap_title;
     }
+    sketchBoardSigs[b.id] = sketchBoardSignature(b.kind ?? "board", b.id, sns, ses, bgs, bns);
   }
   const baseline: IpadSyncBaseline = {
     imported_at: new Date().toISOString(),
@@ -224,6 +267,7 @@ async function saveIpadBaseline(pkg: SyncPackage): Promise<IpadSyncBaseline> {
     stream_signatures: streamSigs,
     mind_node_signatures: mindNodeSigs,
     board_mindmap_titles: boardMindmapTitles,
+    sketch_board_signatures: sketchBoardSigs,
   };
   const drv = storage as unknown as BaselineStorageDriver;
   if (typeof drv.setSyncBaseline === "function") {
@@ -287,6 +331,9 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
   const incomingGroups = new Set((pkg.board_groups ?? []).map((g) => g.id));
   const incomingStreams = new Set((pkg.daily_streams ?? []).map((s) => s.id));
   const incomingMindNodes = new Set((pkg.mind_nodes ?? []).map((mn) => mn.id));
+  const hasSketchPkg = Array.isArray(pkg.board_sketch_nodes) && Array.isArray(pkg.board_sketch_edges);
+  const incomingSketchNodes = new Set((pkg.board_sketch_nodes ?? []).map((sn) => sn.id));
+  const incomingSketchEdges = new Set((pkg.board_sketch_edges ?? []).map((se) => se.id));
   const lostBoards = local.boards.filter((b) => !incomingBoards.has(b.id));
   const lostNotes = (local.board_notes ?? []).filter((n) =>
     pkg.board_notes ? !incomingNotes.has(n.id) : !incomingBoards.has(n.board_id),
@@ -298,10 +345,25 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
   const lostMindNodes = (local.mind_nodes ?? []).filter((mn) =>
     Array.isArray(pkg.mind_nodes) ? !incomingMindNodes.has(mn.id) : !incomingBoards.has(mn.board_id),
   );
-  if (lostBoards.length + lostNotes.length + lostGroups.length + lostStreams.length + lostMindNodes.length > 0) {
+  const lostSketchNodes = (local.board_sketch_nodes ?? []).filter((sn) =>
+    hasSketchPkg ? !incomingSketchNodes.has(sn.id) : !incomingBoards.has(sn.board_id),
+  );
+  const lostSketchEdges = (local.board_sketch_edges ?? []).filter((se) =>
+    hasSketchPkg ? !incomingSketchEdges.has(se.id) : !incomingBoards.has(se.board_id),
+  );
+  if (
+    lostBoards.length +
+      lostNotes.length +
+      lostGroups.length +
+      lostStreams.length +
+      lostMindNodes.length +
+      lostSketchNodes.length +
+      lostSketchEdges.length >
+    0
+  ) {
     const shownBoards = lostBoards
       .slice(0, 5)
-      .map((b) => "・白板：" + (b.name || "（未命名）"))
+      .map((b) => `・${b.kind === "sketch" ? "心智圖草稿" : "白板"}：` + (b.name || "（未命名）"))
       .join("\n");
     const shownStreams = lostStreams
       .slice(0, 5)
@@ -309,7 +371,7 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
       .join("\n");
     const proceedStructures = window.confirm(
       "此 iPad 上有電腦備份沒有的項目，繼續覆蓋會永久刪除它們：\n" +
-        `白板 ${lostBoards.length} 個、便利貼 ${lostNotes.length} 張、分組框 ${lostGroups.length} 個、日誌 ${lostStreams.length} 則、心智圖節點 ${lostMindNodes.length} 個\n` +
+        `白板／草稿 ${lostBoards.length} 個、便利貼 ${lostNotes.length} 張、分組框 ${lostGroups.length} 個、日誌 ${lostStreams.length} 則、心智圖節點 ${lostMindNodes.length} 個、自由分支格 ${lostSketchNodes.length} 個、自由連線 ${lostSketchEdges.length} 條\n` +
         (shownBoards ? shownBoards + "\n" : "") +
         (shownStreams ? shownStreams + "\n" : "") +
         "\n按「確定」繼續覆蓋，按「取消」中止（iPad 資料不會變動）。",
@@ -356,24 +418,41 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
       const prev = baseline.board_mindmap_titles?.[b.id];
       return prev !== undefined && (b.mindmap_title ?? "") !== prev;
     });
+    const localSns = local.board_sketch_nodes ?? [];
+    const localSes = local.board_sketch_edges ?? [];
+    const localBgs = local.board_groups ?? [];
+    const localBns = local.board_notes ?? [];
+    const modifiedSketchBoards = local.boards.filter((b) => {
+      const prev = baseline.sketch_board_signatures?.[b.id];
+      if (prev === undefined) return false;
+      return sketchBoardSignature(b.kind ?? "board", b.id, localSns, localSes, localBgs, localBns) !== prev;
+    });
     if (
       modified.length > 0 ||
       modifiedStreams.length > 0 ||
       modifiedMindNodes.length > 0 ||
-      modifiedMindmapTitles.length > 0
+      modifiedMindmapTitles.length > 0 ||
+      modifiedSketchBoards.length > 0
     ) {
       const shown = [
         ...modified.slice(0, 5).map((c) => "・卡片：" + (c.title || "（無標題）")),
         ...modifiedStreams.slice(0, 5).map((s) => `・日誌（${s.day}）：` + (s.title || "（無標題）")),
         ...modifiedMindNodes.slice(0, 5).map((mn) => "・心智圖節點：" + (mn.text || mn.ref_title_snapshot || "（未命名節點）")),
         ...modifiedMindmapTitles.slice(0, 5).map((b) => "・心智圖名稱：" + (b.mindmap_title || b.name)),
+        ...modifiedSketchBoards.slice(0, 5).map((b) => `・${b.kind === "sketch" ? "心智圖草稿" : "白板自由心智圖"}：` + (b.name || "（未命名）")),
       ].join("\n");
-      const totalMod = modified.length + modifiedStreams.length + modifiedMindNodes.length + modifiedMindmapTitles.length;
+      const totalMod =
+        modified.length +
+        modifiedStreams.length +
+        modifiedMindNodes.length +
+        modifiedMindmapTitles.length +
+        modifiedSketchBoards.length;
       const shownCount =
         Math.min(modified.length, 5) +
         Math.min(modifiedStreams.length, 5) +
         Math.min(modifiedMindNodes.length, 5) +
-        Math.min(modifiedMindmapTitles.length, 5);
+        Math.min(modifiedMindmapTitles.length, 5) +
+        Math.min(modifiedSketchBoards.length, 5);
       const rest = totalMod > shownCount ? "\n…另有 " + String(totalMod - shownCount) + " 筆" : "";
       const proceedModified = window.confirm(
         "此 iPad 上有 " +
@@ -382,7 +461,9 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
           String(modifiedStreams.length) +
           " 則日誌、" +
           String(modifiedMindNodes.length) +
-          " 個心智圖節點自上次同步後被修改過，覆蓋會讓這些修改永久消失：\n" +
+          " 個心智圖節點、" +
+          String(modifiedSketchBoards.length) +
+          " 個自由心智圖白板／草稿自上次同步後被修改過，覆蓋會讓這些修改永久消失：\n" +
           shown +
           rest +
           "\n\n按「確定」繼續覆蓋，按「取消」中止（iPad 資料不會變動）。",
@@ -681,6 +762,8 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
       if (res.card_relations_pruned) lost.push(`${res.card_relations_pruned} 筆卡片關係句`);
       if (res.mind_nodes_pruned) lost.push(`${res.mind_nodes_pruned} 個心智圖節點`);
       if (res.anatomy_pin_cards_pruned) lost.push(`${res.anatomy_pin_cards_pruned} 筆 3D 解剖點位卡片綁定`);
+      if (res.sketch_nodes_pruned) lost.push(`${res.sketch_nodes_pruned} 個自由分支格`);
+      if (res.sketch_edges_pruned) lost.push(`${res.sketch_edges_pruned} 條自由連線`);
       if (lost.length > 0) {
         report(new Error(`備份檔沒有這些資料的對應內容，本機原有的已無法保留：${lost.join("、")}`), "還原完成但有資料被捨棄");
       }
@@ -722,6 +805,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
   const [selectedNewMindNodeIds, setSelectedNewMindNodeIds] = useState<Set<string>>(new Set());
   const [selectedUpdateMindNodeIds, setSelectedUpdateMindNodeIds] = useState<Set<string>>(new Set());
   const [selectedUpdateMindmapBoardIds, setSelectedUpdateMindmapBoardIds] = useState<Set<string>>(new Set());
+  const [selectedSketchBoardIds, setSelectedSketchBoardIds] = useState<Set<string>>(new Set());
   const [expandedDiffIds, setExpandedDiffIds] = useState<Set<string>>(new Set());
 
   const initDiffSelection = (res: SyncDiffReport) => {
@@ -741,17 +825,22 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
     const newMindNodes = res.mind_nodes_new ?? [];
     const updMindNodes = res.mind_nodes_updated ?? [];
     const updMindmapTitles = res.mindmap_titles_updated ?? [];
+    const sketchDiffs = res.sketch_boards_updated ?? [];
     setSelectedNewMindNodeIds(new Set(newMindNodes.map((mn) => mn.id)));
     setSelectedUpdateMindNodeIds(
       new Set(updMindNodes.filter((mn) => (mn.new_updated_at || "") >= (mn.old_updated_at || "")).map((mn) => mn.id)),
     );
     setSelectedUpdateMindmapBoardIds(new Set(updMindmapTitles.map((t) => t.board_id)));
+    setSelectedSketchBoardIds(new Set(sketchDiffs.filter((sb) => sb.is_new_board || sb.is_newer).map((sb) => sb.board_id)));
     setExpandedDiffIds(new Set());
+    const hasNewSketch = sketchDiffs.some((sb) => sb.is_new_board);
+    const hasUpdSketch = sketchDiffs.some((sb) => !sb.is_new_board);
     if (
       res.cards_new.length === 0 &&
       newStreams.length === 0 &&
       newMindNodes.length === 0 &&
-      (res.cards_updated.length > 0 || updStreams.length > 0 || updMindNodes.length > 0 || updMindmapTitles.length > 0)
+      !hasNewSketch &&
+      (res.cards_updated.length > 0 || updStreams.length > 0 || updMindNodes.length > 0 || updMindmapTitles.length > 0 || hasUpdSketch)
     ) {
       setActiveTab("updated");
     } else {
@@ -793,6 +882,8 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
     totalStreamCount: number;
     matchedMindNodes: MindNodeSyncItem[];
     totalMindNodeCount: number;
+    matchedSketchBoardIds: string[];
+    totalSketchBoardCount: number;
   } => {
     if (!ipadFullPkg) {
       return {
@@ -803,6 +894,8 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
         totalStreamCount: 0,
         matchedMindNodes: [],
         totalMindNodeCount: 0,
+        matchedSketchBoardIds: [],
+        totalSketchBoardCount: 0,
       };
     }
     const allCards = ipadFullPkg.cards ?? [];
@@ -812,6 +905,17 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
     const allStreams = ipadFullPkg.daily_streams ?? [];
     const allDscs = ipadFullPkg.daily_stream_cards ?? [];
     const allMindNodes = ipadFullPkg.mind_nodes ?? [];
+    const allBoards = ipadFullPkg.boards ?? [];
+    const allSketchNodes = ipadFullPkg.board_sketch_nodes ?? [];
+    const allSketchEdges = ipadFullPkg.board_sketch_edges ?? [];
+    const allGroups = ipadFullPkg.board_groups ?? [];
+    const allNotes = ipadFullPkg.board_notes ?? [];
+    const activeSketchBoardCount = allBoards.filter(
+      (b) =>
+        b.kind === "sketch" ||
+        allSketchNodes.some((sn) => sn.board_id === b.id) ||
+        allSketchEdges.some((se) => se.board_id === b.id),
+    ).length;
     if (!onlyChangedAfterBaseline) {
       return {
         pkg: ipadFullPkg,
@@ -821,6 +925,15 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
         totalStreamCount: allStreams.length,
         matchedMindNodes: allMindNodes,
         totalMindNodeCount: allMindNodes.length,
+        matchedSketchBoardIds: allBoards
+          .filter(
+            (b) =>
+              b.kind === "sketch" ||
+              allSketchNodes.some((sn) => sn.board_id === b.id) ||
+              allSketchEdges.some((se) => se.board_id === b.id),
+          )
+          .map((b) => b.id),
+        totalSketchBoardCount: activeSketchBoardCount,
       };
     }
 
@@ -874,6 +987,37 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
       return true;
     });
 
+    const matchedSketchBoardIds = allBoards
+      .filter((b) => {
+        const curSig = sketchBoardSignature(b.kind ?? "board", b.id, allSketchNodes, allSketchEdges, allGroups, allNotes);
+        if (isUsingExactBaseline && ipadBaseline && ipadBaseline.sketch_board_signatures) {
+          const prevSig = ipadBaseline.sketch_board_signatures[b.id];
+          if (prevSig === undefined) {
+            return (
+              b.kind === "sketch" ||
+              allSketchNodes.some((sn) => sn.board_id === b.id) ||
+              allSketchEdges.some((se) => se.board_id === b.id)
+            );
+          }
+          return curSig !== prevSig;
+        }
+        if (Number.isFinite(cutoffMs)) {
+          return (
+            allSketchNodes.some((sn) => sn.board_id === b.id && new Date(sn.updated_at).getTime() > cutoffMs) ||
+            allSketchEdges.some((se) => se.board_id === b.id && new Date(se.updated_at).getTime() > cutoffMs) ||
+            allGroups.some((g) => g.board_id === b.id && Boolean(g.created_at) && new Date(g.created_at!).getTime() > cutoffMs) ||
+            allNotes.some((n) => n.board_id === b.id && Boolean(n.created_at) && new Date(n.created_at!).getTime() > cutoffMs)
+          );
+        }
+        return (
+          b.kind === "sketch" ||
+          allSketchNodes.some((sn) => sn.board_id === b.id) ||
+          allSketchEdges.some((se) => se.board_id === b.id)
+        );
+      })
+      .map((b) => b.id);
+    const matchedSketchBoardSet = new Set(matchedSketchBoardIds);
+
     const matchedIds = new Set(matchedCards.map((c) => c.id));
     const matchedStreamIds = new Set(matchedStreams.map((s) => s.id));
     const filteredPkg: SyncPackage = {
@@ -888,6 +1032,11 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
       daily_streams: matchedStreams,
       daily_stream_cards: allDscs.filter((b) => matchedStreamIds.has(b.stream_id)),
       mind_nodes: matchedMindNodes,
+      sketch_board_ids: matchedSketchBoardIds,
+      board_sketch_nodes: allSketchNodes.filter((sn) => matchedSketchBoardSet.has(sn.board_id)),
+      board_sketch_edges: allSketchEdges.filter((se) => matchedSketchBoardSet.has(se.board_id)),
+      board_groups: allGroups.filter((g) => matchedSketchBoardSet.has(g.board_id)),
+      board_notes: allNotes.filter((n) => matchedSketchBoardSet.has(n.board_id)),
     };
     return {
       pkg: filteredPkg,
@@ -897,6 +1046,8 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
       totalStreamCount: allStreams.length,
       matchedMindNodes,
       totalMindNodeCount: allMindNodes.length,
+      matchedSketchBoardIds,
+      totalSketchBoardCount: activeSketchBoardCount,
     };
   }, [customCutoffLocal, ipadBaseline, ipadFullPkg, onlyChangedAfterBaseline]);
 
@@ -1360,6 +1511,14 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
     });
   };
 
+  const toggleSketchBoard = (boardId: string) => {
+    setSelectedSketchBoardIds((prev) => {
+      const next = new Set(prev);
+      next.has(boardId) ? next.delete(boardId) : next.add(boardId);
+      return next;
+    });
+  };
+
   const applyChanges = async () => {
     if (!pkg || !diff) return;
     const totalSelected =
@@ -1369,7 +1528,8 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
       selectedUpdateStreamIds.size +
       selectedNewMindNodeIds.size +
       selectedUpdateMindNodeIds.size +
-      selectedUpdateMindmapBoardIds.size;
+      selectedUpdateMindmapBoardIds.size +
+      selectedSketchBoardIds.size;
     if (
       totalSelected === 0 &&
       diff.tags_new.length === 0 &&
@@ -1414,6 +1574,12 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
             .map((mn) => [mn.id, mn.old_updated_at] as [string, string]),
         ),
         mindmap_title_board_ids_to_update: Array.from(selectedUpdateMindmapBoardIds),
+        sketch_board_ids_to_apply: Array.from(selectedSketchBoardIds),
+        sketch_expected_versions: Object.fromEntries(
+          (diff.sketch_boards_updated ?? [])
+            .filter((sb) => selectedSketchBoardIds.has(sb.board_id))
+            .map((sb) => [sb.board_id, sb.old_version] as [string, string]),
+        ),
         package: pkg,
       });
       // 原因：合併完成後在雲端記下「這一包已合併」，iPad 之後上傳才不會對已合併的卡片或日誌誤報；只在所有差異項目都已勾選時標記，
@@ -1425,7 +1591,8 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
         selectedUpdateStreamIds.size === (diff.daily_streams_updated?.length ?? 0) &&
         selectedNewMindNodeIds.size === (diff.mind_nodes_new?.length ?? 0) &&
         selectedUpdateMindNodeIds.size === (diff.mind_nodes_updated?.length ?? 0) &&
-        selectedUpdateMindmapBoardIds.size === (diff.mindmap_titles_updated?.length ?? 0);
+        selectedUpdateMindmapBoardIds.size === (diff.mindmap_titles_updated?.length ?? 0) &&
+        selectedSketchBoardIds.size === (diff.sketch_boards_updated?.length ?? 0);
       if (pkgFromCloud && allSelected) {
         try {
           await markIpadPackageMerged(activeCloudCredential(), pkg.exported_at);
@@ -1436,9 +1603,12 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
       }
       const notes: string[] = [];
       if (res.applied.tags_merged) notes.push(`${res.applied.tags_merged} 個同名標籤已併入電腦端既有標籤`);
-      if (res.applied.boards_created) notes.push(`已建立 ${res.applied.boards_created} 塊新白板`);
+      if (res.applied.boards_created) notes.push(`已建立 ${res.applied.boards_created} 塊新白板／草稿`);
       if (res.applied.board_cards_skipped) {
         notes.push(`⚠️ ${res.applied.board_cards_skipped} 筆白板歸屬因電腦端沒有對應白板而未套用`);
+      }
+      if (res.applied.sketch_edges_skipped) {
+        notes.push(`⚠️ ${res.applied.sketch_edges_skipped} 條自由連線因端點卡片不在電腦端白板中而略過`);
       }
       const streamSummary =
         (res.applied.daily_streams_added ?? 0) + (res.applied.daily_streams_updated ?? 0) > 0
@@ -1448,8 +1618,12 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
         (res.applied.mind_nodes_added ?? 0) + (res.applied.mind_nodes_updated ?? 0) + (res.applied.mindmap_titles_updated ?? 0) > 0
           ? `、新增 ${res.applied.mind_nodes_added ?? 0} 個／更新 ${res.applied.mind_nodes_updated ?? 0} 個心智圖節點`
           : "";
+      const sketchSummary =
+        (res.applied.sketch_boards_applied ?? 0) > 0
+          ? `、合併 ${res.applied.sketch_boards_applied} 個自由心智圖白板／草稿`
+          : "";
       info(
-        `同步成功！新增 ${res.applied.cards_added} 張、更新 ${res.applied.cards_updated} 張、建立 ${res.applied.links_added} 條連結${streamSummary}${mindSummary}${notes.length > 0 ? "；" + notes.join("；") : ""}`,
+        `同步成功！新增 ${res.applied.cards_added} 張、更新 ${res.applied.cards_updated} 張、建立 ${res.applied.links_added} 條連結${streamSummary}${mindSummary}${sketchSummary}${notes.length > 0 ? "；" + notes.join("；") : ""}`,
       );
       onApplied();
       onClose();
@@ -1473,7 +1647,8 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
       (diff.daily_stream_cards_new?.length ?? 0) > 0 ||
       (diff.mind_nodes_new?.length ?? 0) > 0 ||
       (diff.mind_nodes_updated?.length ?? 0) > 0 ||
-      (diff.mindmap_titles_updated?.length ?? 0) > 0);
+      (diff.mindmap_titles_updated?.length ?? 0) > 0 ||
+      (diff.sketch_boards_updated?.length ?? 0) > 0);
 
   return (
     <div className="modal" role="dialog" aria-label="資料同步與備份">
@@ -2002,9 +2177,10 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
                   <span>
                     符合條件：<strong>{ipadFilteredExport.matchedCards.length}</strong> 張卡片、
                     <strong>{ipadFilteredExport.matchedStreams.length}</strong> 則日誌、
-                    <strong>{ipadFilteredExport.matchedMindNodes.length}</strong> 個心智圖節點
+                    <strong>{ipadFilteredExport.matchedMindNodes.length}</strong> 個心智圖節點、
+                    <strong>{ipadFilteredExport.matchedSketchBoardIds.length}</strong> 個自由心智圖白板／草稿
                     <span className="muted">
-                      （iPad 全庫共 {ipadFilteredExport.totalCount} 張卡片、{ipadFilteredExport.totalStreamCount} 則日誌、{ipadFilteredExport.totalMindNodeCount} 個心智圖節點）
+                      （iPad 全庫共 {ipadFilteredExport.totalCount} 張卡片、{ipadFilteredExport.totalStreamCount} 則日誌、{ipadFilteredExport.totalMindNodeCount} 個心智圖節點、{ipadFilteredExport.totalSketchBoardCount} 個自由心智圖白板／草稿）
                     </span>
                   </span>
                 </div>
@@ -2239,9 +2415,32 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
                         <div className="sync-diff-list">
                           {diff.cards_new.length === 0 &&
                             (diff.daily_streams_new?.length ?? 0) === 0 &&
-                            (diff.mind_nodes_new?.length ?? 0) === 0 && (
-                              <div className="empty">本次匯入沒有新卡片、新日誌或新心智圖節點。請切換至「既有項目兩邊不一致」分頁檢視修改。</div>
+                            (diff.mind_nodes_new?.length ?? 0) === 0 &&
+                            !(diff.sketch_boards_updated ?? []).some((sb) => sb.is_new_board) && (
+                              <div className="empty">本次匯入沒有新卡片、新日誌、新心智圖節點或新自由心智圖草稿。請切換至「既有項目兩邊不一致」分頁檢視修改。</div>
                             )}
+                          {(diff.sketch_boards_updated ?? [])
+                            .filter((sb) => sb.is_new_board)
+                            .map((sb: SyncSketchBoardDiff) => (
+                              <div key={`sketch-new:${sb.board_id}`} className="sync-diff-item">
+                                <label className="sync-check-row">
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedSketchBoardIds.has(sb.board_id)}
+                                    onChange={() => toggleSketchBoard(sb.board_id)}
+                                  />
+                                  <span className="facet-badge sync-badge green">
+                                    {sb.board_kind === "sketch" ? "新增草稿" : "新增自由心智圖"}
+                                  </span>
+                                  <strong>{sb.board_name || "（未命名）"}</strong>
+                                </label>
+                                <span className="snippet" style={{ maxWidth: 280 }}>
+                                  節點 +{sb.nodes_added} · 連線 +{sb.edges_added}
+                                  {sb.groups_changed ? ` · 分組框 ${sb.groups_changed}` : ""}
+                                  {sb.notes_changed ? ` · 便利貼 ${sb.notes_changed}` : ""}
+                                </span>
+                              </div>
+                            ))}
                           {(diff.mind_nodes_new ?? []).map((mn) => (
                             <div
                               key={`mind-new:${mn.id}`}
@@ -2358,9 +2557,32 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
                           {diff.cards_updated.length === 0 &&
                             (diff.daily_streams_updated?.length ?? 0) === 0 &&
                             (diff.mind_nodes_updated?.length ?? 0) === 0 &&
-                            (diff.mindmap_titles_updated?.length ?? 0) === 0 && (
-                              <div className="empty">所有既有卡片、日誌與心智圖在兩邊皆完全一致。</div>
+                            (diff.mindmap_titles_updated?.length ?? 0) === 0 &&
+                            !(diff.sketch_boards_updated ?? []).some((sb) => !sb.is_new_board) && (
+                              <div className="empty">所有既有卡片、日誌、心智圖與自由心智圖在兩邊皆完全一致。</div>
                             )}
+                          {(diff.sketch_boards_updated ?? [])
+                            .filter((sb) => !sb.is_new_board)
+                            .map((sb: SyncSketchBoardDiff) => (
+                              <div key={`sketch-upd:${sb.board_id}`} className="sync-diff-item">
+                                <label className="sync-check-row">
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedSketchBoardIds.has(sb.board_id)}
+                                    onChange={() => toggleSketchBoard(sb.board_id)}
+                                  />
+                                  <span className={`facet-badge sync-badge ${sb.is_newer ? "green" : "amber"}`}>
+                                    {sb.board_kind === "sketch" ? "草稿" : "白板"} · {sb.is_newer ? "匯入較新" : "電腦較新"}
+                                  </span>
+                                  <strong>{sb.board_name || "（未命名）"}</strong>
+                                </label>
+                                <span className="snippet" style={{ maxWidth: 320 }}>
+                                  節點 +{sb.nodes_added}/~{sb.nodes_updated}/-{sb.nodes_removed} · 連線 +{sb.edges_added}/~{sb.edges_updated}/-{sb.edges_removed}
+                                  {sb.groups_changed ? ` · 分組框 ${sb.groups_changed}` : ""}
+                                  {sb.notes_changed ? ` · 便利貼 ${sb.notes_changed}` : ""}
+                                </span>
+                              </div>
+                            ))}
                           {(diff.mindmap_titles_updated ?? []).map((mt: SyncMindmapTitleDiff) => (
                             <div
                               key={`mindmap-title:${mt.board_id}`}
@@ -2682,6 +2904,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
                         selectedNewMindNodeIds.size === 0 &&
                         selectedUpdateMindNodeIds.size === 0 &&
                         selectedUpdateMindmapBoardIds.size === 0 &&
+                        selectedSketchBoardIds.size === 0 &&
                         diff.tags_new.length === 0 &&
                         diff.links_new.length === 0 &&
                         diff.card_tags_new.length === 0 &&
@@ -2692,7 +2915,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
                   >
                     {applying
                       ? "套用中…"
-                      : `確認套用所選變更（新卡 ${selectedNewCardIds.size}＋更新 ${selectedUpdateCardIds.size}＋日誌 ${selectedNewStreamIds.size + selectedUpdateStreamIds.size}＋心智圖 ${selectedNewMindNodeIds.size + selectedUpdateMindNodeIds.size + selectedUpdateMindmapBoardIds.size}）`}
+                      : `確認套用所選變更（新卡 ${selectedNewCardIds.size}＋更新 ${selectedUpdateCardIds.size}＋日誌 ${selectedNewStreamIds.size + selectedUpdateStreamIds.size}＋心智圖 ${selectedNewMindNodeIds.size + selectedUpdateMindNodeIds.size + selectedUpdateMindmapBoardIds.size}＋自由心智圖 ${selectedSketchBoardIds.size}）`}
                   </button>
                 )}
               </div>

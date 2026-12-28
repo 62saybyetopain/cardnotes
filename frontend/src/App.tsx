@@ -41,14 +41,16 @@ import { LiteraturePicker } from "./components/LiteraturePicker";
 import { CardOpenProvider, notifyCardDeleted, notifyCardTitleUpdated } from "./components/Markdown";
 import { MindMapOverview } from "./components/MindMapOverview";
 import { CardEditorPane, RightPanel, type Filter, type LiteraturePatch, type TabKey } from "./components/RightPanel";
+import { SketchWarehouseView } from "./components/SketchWarehouseView";
 import { initDeviceEnvironment } from "./lib/device";
+import { SKETCH_TEMPLATES } from "./lib/sketchTemplates";
 import { useNotify } from "./notify";
 import type { BoardLink, BoardSummary, CardDetail, CardSummary, RelationType, Tag } from "./types";
 
 const LazyAnatomyPage = lazy(() => import("./features/anatomy/AnatomyPage"));
 
 const VIEW_KEY = "cardboard:view";
-type ViewMode = "board" | "graph" | "cards" | "daily" | "literature" | "mindmap" | "activity" | "anatomy";
+type ViewMode = "board" | "graph" | "cards" | "daily" | "literature" | "mindmap" | "sketch" | "activity" | "anatomy";
 
 // 還原重新整理前的白板、視圖與篩選；欄位型別不符一律丟棄，退回預設
 function loadSavedView(): { boardId: string | null; viewMode: ViewMode; filter: Filter } {
@@ -64,6 +66,7 @@ function loadSavedView(): { boardId: string | null; viewMode: ViewMode; filter: 
       v.viewMode === "daily" ||
       v.viewMode === "literature" ||
       v.viewMode === "mindmap" ||
+      v.viewMode === "sketch" ||
       v.viewMode === "activity" ||
       v.viewMode === "anatomy"
     )
@@ -108,6 +111,7 @@ export default function App() {
   const [ipadCardList, setIpadCardList] = useState<CardSummary[]>([]);
   const [rightOpen, setRightOpen] = useState(true);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [sketchMenuOpen, setSketchMenuOpen] = useState(false);
   const [toolsSlot, setToolsSlot] = useState<HTMLDivElement | null>(null);
   const [rightWidth, setRightWidth] = useState<number>(() => {
     try {
@@ -221,8 +225,12 @@ export default function App() {
       // 已封存的問題白板脫離路徑樹，不進白板清單（也就不會出現在「加到白板」的選單）；封存清單由左側欄自己查
       const active = r.boards.filter((b) => !b.question?.archived_at);
       setBoards(active);
-      // 退回的對象必須是一般白板：清單依名稱排序，第一塊可能是問題白板，不能把使用者丟進某個問題裡
-      setBoardId((cur) => (cur && active.some((b) => b.id === cur) ? cur : active.find((b) => !b.question)?.id ?? null));
+      // 退回的對象必須是一般白板：清單依名稱排序，第一塊可能是問題白板或自由心智圖草稿，不能把使用者丟進去
+      setBoardId((cur) =>
+        cur && active.some((b) => b.id === cur && b.kind !== "sketch")
+          ? cur
+          : active.find((b) => !b.question && b.kind !== "sketch")?.id ?? null,
+      );
     } catch (e) {
       report(e, "載入白板清單失敗");
     }
@@ -693,6 +701,11 @@ export default function App() {
             setCenterEditing(false);
           }}
           mindmapOpen={viewMode === "mindmap"}
+          onOpenSketch={() => {
+            setViewMode("sketch");
+            setCenterEditing(false);
+          }}
+          sketchOpen={viewMode === "sketch"}
           onOpenAnatomy={
             isStandalone
               ? undefined
@@ -824,6 +837,62 @@ export default function App() {
                 </button>
               )}
               {!centerEditing && viewMode === "board" && boardId && (
+                <>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => void boardRef.current?.createSketchNode()}
+                    aria-label="新增頭腦風暴分支格"
+                    title="新增頭腦風暴分支格（獨立於靈感筆記與語意連結，可切換角色與分岔連線）"
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <rect x="2" y="5" width="6" height="6" rx="1.5" />
+                      <path d="M8 8h3M11 4.5v7M11 4.5h3M11 11.5h3" />
+                    </svg>
+                  </button>
+                  <div className="sketch-template-menu-wrap">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => setSketchMenuOpen((v) => !v)}
+                      aria-label="插入心智圖範本"
+                      aria-expanded={sketchMenuOpen}
+                      title="一鍵插入心智圖範本（向右邏輯／向下階層／魚骨因果／中心發散）"
+                    >
+                      範
+                    </button>
+                    {sketchMenuOpen && (
+                      <div className="sketch-template-menu">
+                        {SKETCH_TEMPLATES.map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            className="sketch-template-item"
+                            onClick={() => {
+                              setSketchMenuOpen(false);
+                              void boardRef.current?.insertSketchTemplate(t.id);
+                            }}
+                          >
+                            <strong>{t.label}</strong>
+                            <span>{t.description}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+              {!centerEditing && viewMode === "board" && boardId && (
                 <LiteraturePicker
                   onPick={(id) => void boardRef.current?.addLiterature(id)}
                   onCreated={(id) => void onLiteratureCreated(id)}
@@ -864,7 +933,17 @@ export default function App() {
           )}
 
           <div className="center-stage">
-          {viewMode === "mindmap" ? (
+          {viewMode === "sketch" ? (
+            <SketchWarehouseView
+              boards={boards}
+              rightOpen={rightOpen}
+              onToggleRight={() => setRightOpen((o) => !o)}
+              onSelectCard={showCardInContent}
+              onBoardsChanged={refreshBoards}
+              report={report}
+              info={info}
+            />
+          ) : viewMode === "mindmap" ? (
             <MindMapOverview
               boards={boards}
               rightOpen={rightOpen}

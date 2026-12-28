@@ -9,9 +9,14 @@ import type {
   BoardCard,
   BoardData,
   BoardGroup,
+  BoardKind,
   BoardLink,
   BoardNote,
   BoardQuestion,
+  BoardSketchBranchResult,
+  BoardSketchEdge,
+  BoardSketchNode,
+  BoardSketchTransferResult,
   BoardSummary,
   CardDetail,
   CardImpact,
@@ -44,6 +49,10 @@ import type {
   RelationPatternPatch,
   RelationsReport,
   RelationType,
+  SketchEndpointKind,
+  SketchLineStyle,
+  SketchNodeRole,
+  SketchNodeStyle,
   SyncApplyRequest,
   SyncApplyResult,
   SyncDailyStreamDiff,
@@ -51,6 +60,7 @@ import type {
   SyncLinkUpdateDiff,
   SyncMindMapDiff,
   SyncPackage,
+  SyncSketchBoardDiff,
   SyncTombstoneItem,
   SyncTombstonePending,
   Tag,
@@ -58,11 +68,45 @@ import type {
   TagsResponse,
   TombstoneEntityType,
 } from "../../types";
+import { SKETCH_DEFAULT_H, SKETCH_DEFAULT_W, SKETCH_JUNCTION_SIZE } from "../../types";
 import { db, type DbBoardCard, type DbCard, type DbDailyStream, type DbMindNode } from "./dexieDb";
 import type { StorageDriver } from "./driver";
 
 function utcNow(): string {
   return new Date().toISOString();
+}
+
+/** 同步決定性雜湊：禁止在 Dexie transaction 內呼叫 crypto.subtle（非 IDB Promise 會提前關閉交易）。 */
+function sketchBundleVersion(
+  kind: BoardKind,
+  nodes: readonly BoardSketchNode[],
+  edges: readonly BoardSketchEdge[],
+  groups: readonly BoardGroup[],
+  notes: readonly BoardNote[],
+): string {
+  const payload = JSON.stringify({
+    kind,
+    nodes: [...nodes]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((n) => [n.id, n.text, n.role, n.style, n.color, n.done ? 1 : 0, +n.x.toFixed(4), +n.y.toFixed(4), +n.w.toFixed(4), +n.h.toFixed(4)]),
+    edges: [...edges]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((e) => [e.id, e.source_kind, e.source_id, e.target_kind, e.target_id, e.line_style, e.label]),
+    groups: [...groups]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((g) => [g.id, g.label, +g.x.toFixed(4), +g.y.toFixed(4), +g.w.toFixed(4), +g.h.toFixed(4), g.color]),
+    notes: [...notes]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((n) => [n.id, n.text, +n.x.toFixed(4), +n.y.toFixed(4), +n.w.toFixed(4), +(n.h ?? 420).toFixed(4), n.color]),
+  });
+  let h1 = 0x811c9dc5;
+  let h2 = 5381;
+  for (let i = 0; i < payload.length; i++) {
+    const ch = payload.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+    h2 = ((h2 << 5) + h2 + ch) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}_${payload.length}`;
 }
 
 function newId(): string {
@@ -476,6 +520,7 @@ export class IndexedDbDriver implements StorageDriver {
         db.daily_stream_cards,
         db.daily_streams,
         db.mind_nodes,
+        db.board_sketch_edges,
         db.sync_tombstones,
       ],
       async () => {
@@ -492,6 +537,9 @@ export class IndexedDbDriver implements StorageDriver {
         await db.card_tags.where("card_id").equals(id).delete();
         await db.links.filter((l) => l.source_id === id || l.target_id === id).delete();
         await db.board_cards.where("card_id").equals(id).delete();
+        await db.board_sketch_edges
+          .filter((e) => (e.source_kind === "card" && e.source_id === id) || (e.target_kind === "card" && e.target_id === id))
+          .delete();
         await db.daily_stream_cards.where("card_id").equals(id).delete();
         await db.daily_streams.filter((s) => s.converted_card_id === id).modify({ converted_card_id: null });
         await recordTombstone("card", id, card?.title ?? "");
@@ -974,21 +1022,27 @@ export class IndexedDbDriver implements StorageDriver {
       // 已封存的問題不列出（與電腦端 list_boards 一致）；留著會讓封存的白板重新出現在側欄
       if (b.question?.archived_at) continue;
       const card_count = await db.board_cards.where("board_id").equals(b.id).count();
+      const sketch_node_count = await db.board_sketch_nodes.where("board_id").equals(b.id).count();
+      const sketch_edge_count = await db.board_sketch_edges.where("board_id").equals(b.id).count();
       boards.push({
         id: b.id,
         name: b.name,
+        kind: b.kind ?? "board",
         mindmap_title: b.mindmap_title ?? "",
         card_count,
+        sketch_node_count,
+        sketch_edge_count,
         question: b.question ?? null,
       });
     }
     return { boards };
   }
 
-  async createBoard(name: string): Promise<BoardSummary> {
+  async createBoard(name: string, kind: BoardKind = "board"): Promise<BoardSummary> {
     const id = newId();
-    await db.boards.add({ id, name: name.trim(), mindmap_title: "", created_at: utcNow(), updated_at: utcNow() });
-    return { id, name: name.trim(), mindmap_title: "", card_count: 0 };
+    const now = utcNow();
+    await db.boards.add({ id, name: name.trim(), kind, mindmap_title: "", created_at: now, updated_at: now });
+    return { id, name: name.trim(), kind, mindmap_title: "", card_count: 0, sketch_node_count: 0, sketch_edge_count: 0 };
   }
 
   async renameBoard(id: string, name: string): Promise<{ id: string; name: string }> {
@@ -1001,7 +1055,16 @@ export class IndexedDbDriver implements StorageDriver {
   async deleteBoard(id: string): Promise<{ deleted: boolean }> {
     await db.transaction(
       "rw",
-      [db.boards, db.board_cards, db.board_groups, db.board_notes, db.mind_nodes, db.sync_tombstones],
+      [
+        db.boards,
+        db.board_cards,
+        db.board_groups,
+        db.board_notes,
+        db.board_sketch_nodes,
+        db.board_sketch_edges,
+        db.mind_nodes,
+        db.sync_tombstones,
+      ],
       async () => {
         const childCount = await db.boards.filter((b) => b.question?.parent_board_id === id).count();
         if (childCount > 0) {
@@ -1025,6 +1088,8 @@ export class IndexedDbDriver implements StorageDriver {
         await db.board_cards.where("board_id").equals(id).delete();
         await db.board_groups.where("board_id").equals(id).delete();
         await db.board_notes.where("board_id").equals(id).delete();
+        await db.board_sketch_nodes.where("board_id").equals(id).delete();
+        await db.board_sketch_edges.where("board_id").equals(id).delete();
         await db.mind_nodes.where("board_id").equals(id).delete();
         await recordTombstone("board", id, board?.name ?? "");
       },
@@ -1076,14 +1141,19 @@ export class IndexedDbDriver implements StorageDriver {
 
     const groups = await db.board_groups.where("board_id").equals(id).toArray();
     const notes = await db.board_notes.where("board_id").equals(id).toArray();
+    const sketch_nodes = await db.board_sketch_nodes.where("board_id").equals(id).toArray();
+    const sketch_edges = await db.board_sketch_edges.where("board_id").equals(id).toArray();
     return {
       id: b.id,
       name: b.name,
+      kind: b.kind ?? "board",
       mindmap_title: b.mindmap_title ?? "",
       cards,
       links,
       groups,
       notes,
+      sketch_nodes,
+      sketch_edges,
     };
   }
 
@@ -1125,22 +1195,33 @@ export class IndexedDbDriver implements StorageDriver {
   }
 
   async removeFromBoard(board_id: string, card_id: string): Promise<{ removed: boolean }> {
-    await db.transaction("rw", [db.boards, db.cards, db.board_cards, db.sync_tombstones], async () => {
-      const cnt = await db.board_cards.where({ board_id, card_id }).delete();
-      if (cnt > 0) {
-        const [b, c] = await Promise.all([db.boards.get(board_id), db.cards.get(card_id)]);
-        const label = `${b?.name || board_id.slice(0, 8)} / ${c?.title || card_id.slice(0, 8)}`;
-        await recordTombstone("board_card", `${board_id}|${card_id}`, label);
-        await db.cards.update(card_id, { updated_at: utcNow() });
-      }
-    });
+    await db.transaction(
+      "rw",
+      [db.boards, db.cards, db.board_cards, db.board_sketch_edges, db.sync_tombstones],
+      async () => {
+        const cnt = await db.board_cards.where({ board_id, card_id }).delete();
+        await db.board_sketch_edges
+          .where("board_id")
+          .equals(board_id)
+          .filter((e) => (e.source_kind === "card" && e.source_id === card_id) || (e.target_kind === "card" && e.target_id === card_id))
+          .delete();
+        if (cnt > 0) {
+          const now = utcNow();
+          const [b, c] = await Promise.all([db.boards.get(board_id), db.cards.get(card_id)]);
+          const label = `${b?.name || board_id.slice(0, 8)} / ${c?.title || card_id.slice(0, 8)}`;
+          await recordTombstone("board_card", `${board_id}|${card_id}`, label);
+          await db.cards.update(card_id, { updated_at: now });
+          await db.boards.update(board_id, { updated_at: now });
+        }
+      },
+    );
     return { removed: true };
   }
 
   async createBoardGroup(board_id: string, body: { label?: string; x: number; y: number; w?: number; h?: number; color?: string }): Promise<BoardGroup> {
-    const gid = newId();
+    const now = utcNow();
     const g: BoardGroup = {
-      id: gid,
+      id: newId(),
       board_id,
       label: body.label?.trim() || "視覺分組",
       x: body.x,
@@ -1148,21 +1229,41 @@ export class IndexedDbDriver implements StorageDriver {
       w: body.w ?? 360,
       h: body.h ?? 240,
       color: body.color || "slate",
-      created_at: utcNow(),
+      created_at: now,
     };
-    await db.board_groups.add(g);
+    await db.transaction("rw", [db.board_groups, db.boards], async () => {
+      await db.board_groups.add(g);
+      await db.boards.update(board_id, { updated_at: now });
+    });
     return g;
   }
 
-  async patchBoardGroup(_board_id: string, group_id: string, patch: { label?: string; x?: number; y?: number; w?: number; h?: number; color?: string }): Promise<BoardGroup> {
-    await db.board_groups.update(group_id, patch);
-    const updated = await db.board_groups.get(group_id);
-    if (!updated) throw new ApiError("NOT_FOUND", "分組框不存在", 404);
-    return updated;
+  async patchBoardGroup(board_id: string, group_id: string, patch: { label?: string; x?: number; y?: number; w?: number; h?: number; color?: string }): Promise<BoardGroup> {
+    const now = utcNow();
+    let result!: BoardGroup;
+    await db.transaction("rw", [db.board_groups, db.boards], async () => {
+      await db.board_groups.update(group_id, patch);
+      const updated = await db.board_groups.get(group_id);
+      if (!updated) throw new ApiError("NOT_FOUND", "分組框不存在", 404);
+      await db.boards.update(updated.board_id || board_id, { updated_at: now });
+      result = updated;
+    });
+    return result;
   }
 
-  async deleteBoardGroup(_board_id: string, group_id: string): Promise<{ deleted: boolean }> {
-    await db.board_groups.delete(group_id);
+  async deleteBoardGroup(board_id: string, group_id: string): Promise<{ deleted: boolean }> {
+    const now = utcNow();
+    await db.transaction("rw", [db.board_groups, db.board_sketch_edges, db.boards], async () => {
+      const cur = await db.board_groups.get(group_id);
+      const bid = cur?.board_id || board_id;
+      await db.board_groups.delete(group_id);
+      await db.board_sketch_edges
+        .where("board_id")
+        .equals(bid)
+        .filter((e) => (e.source_kind === "group" && e.source_id === group_id) || (e.target_kind === "group" && e.target_id === group_id))
+        .delete();
+      await db.boards.update(bid, { updated_at: now });
+    });
     return { deleted: true };
   }
 
@@ -1173,6 +1274,7 @@ export class IndexedDbDriver implements StorageDriver {
   ): Promise<BoardNote> {
     const b = await db.boards.get(board_id);
     if (!b) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+    const now = utcNow();
     const n: BoardNote = {
       id: newId(),
       board_id,
@@ -1182,9 +1284,12 @@ export class IndexedDbDriver implements StorageDriver {
       w: body.w ?? 220,
       h: body.h ?? 420,
       color: body.color || "amber",
-      created_at: utcNow(),
+      created_at: now,
     };
-    await db.board_notes.add(n);
+    await db.transaction("rw", [db.board_notes, db.boards], async () => {
+      await db.board_notes.add(n);
+      await db.boards.update(board_id, { updated_at: now });
+    });
     return n;
   }
 
@@ -1193,26 +1298,588 @@ export class IndexedDbDriver implements StorageDriver {
     note_id: string,
     patch: { text?: string; x?: number; y?: number; w?: number; h?: number; color?: string },
   ): Promise<BoardNote> {
-    const cur = await db.board_notes.get(note_id);
-    if (!cur || cur.board_id !== board_id) throw new ApiError("NOT_FOUND", "便利貼不存在", 404, { note_id });
-    const next: BoardNote = {
-      ...cur,
-      text: patch.text !== undefined ? patch.text : cur.text,
-      x: patch.x !== undefined ? patch.x : cur.x,
-      y: patch.y !== undefined ? patch.y : cur.y,
-      w: patch.w !== undefined ? patch.w : cur.w,
-      h: patch.h !== undefined ? patch.h : cur.h,
-      color: patch.color !== undefined ? patch.color : cur.color,
-    };
-    await db.board_notes.put(next);
-    return next;
+    const now = utcNow();
+    let result!: BoardNote;
+    await db.transaction("rw", [db.board_notes, db.boards], async () => {
+      const cur = await db.board_notes.get(note_id);
+      if (!cur || cur.board_id !== board_id) throw new ApiError("NOT_FOUND", "便利貼不存在", 404, { note_id });
+      const next: BoardNote = {
+        ...cur,
+        text: patch.text !== undefined ? patch.text : cur.text,
+        x: patch.x !== undefined ? patch.x : cur.x,
+        y: patch.y !== undefined ? patch.y : cur.y,
+        w: patch.w !== undefined ? patch.w : cur.w,
+        h: patch.h !== undefined ? patch.h : cur.h,
+        color: patch.color !== undefined ? patch.color : cur.color,
+      };
+      await db.board_notes.put(next);
+      await db.boards.update(board_id, { updated_at: now });
+      result = next;
+    });
+    return result;
   }
 
   async deleteBoardNote(board_id: string, note_id: string): Promise<{ deleted: boolean }> {
-    const cur = await db.board_notes.get(note_id);
-    if (!cur || cur.board_id !== board_id) throw new ApiError("NOT_FOUND", "便利貼不存在", 404, { note_id });
-    await db.board_notes.delete(note_id);
+    const now = utcNow();
+    await db.transaction("rw", [db.board_notes, db.boards], async () => {
+      const cur = await db.board_notes.get(note_id);
+      if (!cur || cur.board_id !== board_id) throw new ApiError("NOT_FOUND", "便利貼不存在", 404, { note_id });
+      await db.board_notes.delete(note_id);
+      await db.boards.update(board_id, { updated_at: now });
+    });
     return { deleted: true };
+  }
+
+  // ---- 頭腦風暴分支格與視覺連線 ----
+  private async assertSketchEndpointDexie(board_id: string, kind: SketchEndpointKind, eid: string): Promise<void> {
+    if (kind === "sketch") {
+      const row = await db.board_sketch_nodes.get(eid);
+      if (!row || row.board_id !== board_id) throw new ApiError("NOT_FOUND", "分支格或匯流點不在此白板上", 404, { id: eid });
+    } else if (kind === "card") {
+      const row = await db.board_cards.where({ board_id, card_id: eid }).first();
+      if (!row) throw new ApiError("NOT_FOUND", "卡片不在此白板上", 404, { card_id: eid });
+    } else if (kind === "group") {
+      const row = await db.board_groups.get(eid);
+      if (!row || row.board_id !== board_id) throw new ApiError("NOT_FOUND", "分組框不在此白板上", 404, { group_id: eid });
+    } else {
+      throw new ApiError("VALIDATION_ERROR", "無效的連線端點類型", 422, { kind });
+    }
+  }
+
+  async createBoardSketchNode(
+    board_id: string,
+    body: {
+      text?: string;
+      role?: SketchNodeRole;
+      style?: SketchNodeStyle;
+      color?: string;
+      done?: 0 | 1;
+      x: number;
+      y: number;
+      w?: number;
+      h?: number;
+    },
+  ): Promise<BoardSketchNode> {
+    const now = utcNow();
+    let created!: BoardSketchNode;
+    await db.transaction("rw", [db.boards, db.board_sketch_nodes], async () => {
+      const b = await db.boards.get(board_id);
+      if (!b) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      created = {
+        id: newId(),
+        board_id,
+        text: body.text ?? "",
+        role: body.role ?? "idea",
+        style: body.style ?? "box",
+        color: body.color || "slate",
+        done: body.done === 1 ? 1 : 0,
+        x: body.x,
+        y: body.y,
+        w: body.w ?? SKETCH_DEFAULT_W,
+        h: body.h ?? SKETCH_DEFAULT_H,
+        created_at: now,
+        updated_at: now,
+      };
+      await db.board_sketch_nodes.add(created);
+      await db.boards.update(board_id, { updated_at: now });
+    });
+    return created;
+  }
+
+  async patchBoardSketchNodes(
+    board_id: string,
+    items: { id: string; x: number; y: number; w?: number; h?: number }[],
+  ): Promise<{ updated: number }> {
+    const now = utcNow();
+    await db.transaction("rw", [db.boards, db.board_sketch_nodes], async () => {
+      for (const item of items) {
+        const cur = await db.board_sketch_nodes.get(item.id);
+        if (!cur || cur.board_id !== board_id) throw new ApiError("NOT_FOUND", "分支格不存在", 404, { node_id: item.id });
+        await db.board_sketch_nodes.update(item.id, {
+          x: item.x,
+          y: item.y,
+          w: item.w ?? cur.w,
+          h: item.h ?? cur.h,
+          updated_at: now,
+        });
+      }
+      await db.boards.update(board_id, { updated_at: now });
+    });
+    return { updated: items.length };
+  }
+
+  async patchBoardSketchNode(
+    board_id: string,
+    node_id: string,
+    patch: {
+      text?: string;
+      role?: SketchNodeRole;
+      style?: SketchNodeStyle;
+      color?: string;
+      done?: 0 | 1;
+      x?: number;
+      y?: number;
+      w?: number;
+      h?: number;
+    },
+  ): Promise<BoardSketchNode> {
+    const now = utcNow();
+    let next!: BoardSketchNode;
+    await db.transaction("rw", [db.boards, db.board_sketch_nodes], async () => {
+      const cur = await db.board_sketch_nodes.get(node_id);
+      if (!cur || cur.board_id !== board_id) throw new ApiError("NOT_FOUND", "分支格不存在", 404, { node_id });
+      next = {
+        ...cur,
+        text: patch.text !== undefined ? patch.text : cur.text,
+        role: patch.role !== undefined ? patch.role : cur.role,
+        style: patch.style !== undefined ? patch.style : cur.style,
+        color: patch.color !== undefined ? patch.color : cur.color,
+        done: patch.done !== undefined ? (patch.done === 1 ? 1 : 0) : cur.done,
+        x: patch.x !== undefined ? patch.x : cur.x,
+        y: patch.y !== undefined ? patch.y : cur.y,
+        w: patch.w !== undefined ? patch.w : cur.w,
+        h: patch.h !== undefined ? patch.h : cur.h,
+        updated_at: now,
+      };
+      await db.board_sketch_nodes.put(next);
+      await db.boards.update(board_id, { updated_at: now });
+    });
+    return next;
+  }
+
+  async deleteBoardSketchNode(board_id: string, node_id: string): Promise<{ deleted: boolean }> {
+    const now = utcNow();
+    await db.transaction("rw", [db.boards, db.board_sketch_nodes, db.board_sketch_edges], async () => {
+      const cur = await db.board_sketch_nodes.get(node_id);
+      if (!cur || cur.board_id !== board_id) throw new ApiError("NOT_FOUND", "分支格不存在", 404, { node_id });
+      await db.board_sketch_nodes.delete(node_id);
+      await db.board_sketch_edges
+        .where("board_id")
+        .equals(board_id)
+        .filter((e) => (e.source_kind === "sketch" && e.source_id === node_id) || (e.target_kind === "sketch" && e.target_id === node_id))
+        .delete();
+      await db.boards.update(board_id, { updated_at: now });
+    });
+    return { deleted: true };
+  }
+
+  async createBoardSketchEdge(
+    board_id: string,
+    body: {
+      source_kind: SketchEndpointKind;
+      source_id: string;
+      target_kind: SketchEndpointKind;
+      target_id: string;
+      line_style?: SketchLineStyle;
+      label?: string;
+    },
+  ): Promise<BoardSketchEdge> {
+    if (body.source_kind !== "sketch" && body.target_kind !== "sketch") {
+      throw new ApiError("VALIDATION_ERROR", "視覺連線至少一端必須是分支格或匯流點", 422);
+    }
+    if (body.source_kind === body.target_kind && body.source_id === body.target_id) {
+      throw new ApiError("VALIDATION_ERROR", "視覺連線不可連回自己", 422);
+    }
+    const now = utcNow();
+    let result!: BoardSketchEdge;
+    await db.transaction(
+      "rw",
+      [db.boards, db.board_sketch_nodes, db.board_sketch_edges, db.board_cards, db.board_groups],
+      async () => {
+        const b = await db.boards.get(board_id);
+        if (!b) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+        await this.assertSketchEndpointDexie(board_id, body.source_kind, body.source_id);
+        await this.assertSketchEndpointDexie(board_id, body.target_kind, body.target_id);
+        const existing = await db.board_sketch_edges
+          .where("board_id")
+          .equals(board_id)
+          .filter(
+            (e) =>
+              (e.source_kind === body.source_kind &&
+                e.source_id === body.source_id &&
+                e.target_kind === body.target_kind &&
+                e.target_id === body.target_id) ||
+              (e.source_kind === body.target_kind &&
+                e.source_id === body.target_id &&
+                e.target_kind === body.source_kind &&
+                e.target_id === body.source_id),
+          )
+          .first();
+        if (existing) {
+          result = existing;
+          return;
+        }
+        result = {
+          id: newId(),
+          board_id,
+          source_kind: body.source_kind,
+          source_id: body.source_id,
+          target_kind: body.target_kind,
+          target_id: body.target_id,
+          line_style: body.line_style ?? "smoothstep",
+          label: body.label ?? "",
+          created_at: now,
+          updated_at: now,
+        };
+        await db.board_sketch_edges.add(result);
+        await db.boards.update(board_id, { updated_at: now });
+      },
+    );
+    return result;
+  }
+
+  async patchBoardSketchEdge(
+    board_id: string,
+    edge_id: string,
+    patch: {
+      source_kind?: SketchEndpointKind;
+      source_id?: string;
+      target_kind?: SketchEndpointKind;
+      target_id?: string;
+      line_style?: SketchLineStyle;
+      label?: string;
+    },
+  ): Promise<BoardSketchEdge> {
+    const now = utcNow();
+    let next!: BoardSketchEdge;
+    await db.transaction(
+      "rw",
+      [db.boards, db.board_sketch_nodes, db.board_sketch_edges, db.board_cards, db.board_groups],
+      async () => {
+        const cur = await db.board_sketch_edges.get(edge_id);
+        if (!cur || cur.board_id !== board_id) throw new ApiError("NOT_FOUND", "視覺連線不存在", 404, { edge_id });
+        const sk = patch.source_kind ?? cur.source_kind;
+        const sid = patch.source_id ?? cur.source_id;
+        const tk = patch.target_kind ?? cur.target_kind;
+        const tid = patch.target_id ?? cur.target_id;
+        if (sk !== "sketch" && tk !== "sketch") {
+          throw new ApiError("VALIDATION_ERROR", "視覺連線至少一端必須是分支格或匯流點", 422);
+        }
+        if (sk === tk && sid === tid) {
+          throw new ApiError("VALIDATION_ERROR", "視覺連線不可連回自己", 422);
+        }
+        await this.assertSketchEndpointDexie(board_id, sk, sid);
+        await this.assertSketchEndpointDexie(board_id, tk, tid);
+        next = {
+          ...cur,
+          source_kind: sk,
+          source_id: sid,
+          target_kind: tk,
+          target_id: tid,
+          line_style: patch.line_style ?? cur.line_style,
+          label: patch.label ?? cur.label,
+          updated_at: now,
+        };
+        await db.board_sketch_edges.put(next);
+        await db.boards.update(board_id, { updated_at: now });
+      },
+    );
+    return next;
+  }
+
+  async deleteBoardSketchEdge(board_id: string, edge_id: string): Promise<{ deleted: boolean }> {
+    const now = utcNow();
+    await db.transaction("rw", [db.boards, db.board_sketch_edges], async () => {
+      const cur = await db.board_sketch_edges.get(edge_id);
+      if (!cur || cur.board_id !== board_id) throw new ApiError("NOT_FOUND", "視覺連線不存在", 404, { edge_id });
+      await db.board_sketch_edges.delete(edge_id);
+      await db.boards.update(board_id, { updated_at: now });
+    });
+    return { deleted: true };
+  }
+
+  async branchBoardSketchEdge(
+    board_id: string,
+    edge_id: string,
+    body: {
+      jx: number;
+      jy: number;
+      cx: number;
+      cy: number;
+      text?: string;
+      role?: SketchNodeRole;
+      style?: SketchNodeStyle;
+      color?: string;
+      w?: number;
+      h?: number;
+      line_style?: SketchLineStyle;
+    },
+  ): Promise<BoardSketchBranchResult> {
+    const now = utcNow();
+    let res!: BoardSketchBranchResult;
+    await db.transaction("rw", [db.boards, db.board_sketch_nodes, db.board_sketch_edges], async () => {
+      const orig = await db.board_sketch_edges.get(edge_id);
+      if (!orig || orig.board_id !== board_id) throw new ApiError("NOT_FOUND", "視覺連線不存在", 404, { edge_id });
+      const jHalf = SKETCH_JUNCTION_SIZE / 2;
+      const junction: BoardSketchNode = {
+        id: newId(),
+        board_id,
+        text: "",
+        role: "junction",
+        style: "minimal",
+        color: body.color || "slate",
+        done: 0,
+        x: body.jx - jHalf,
+        y: body.jy - jHalf,
+        w: SKETCH_JUNCTION_SIZE,
+        h: SKETCH_JUNCTION_SIZE,
+        created_at: now,
+        updated_at: now,
+      };
+      const child: BoardSketchNode = {
+        id: newId(),
+        board_id,
+        text: body.text ?? "",
+        role: body.role ?? "idea",
+        style: body.style ?? "box",
+        color: body.color || "slate",
+        done: 0,
+        x: body.cx,
+        y: body.cy,
+        w: body.w ?? SKETCH_DEFAULT_W,
+        h: body.h ?? SKETCH_DEFAULT_H,
+        created_at: now,
+        updated_at: now,
+      };
+      const edge_updated: BoardSketchEdge = {
+        ...orig,
+        target_kind: "sketch",
+        target_id: junction.id,
+        updated_at: now,
+      };
+      const e_jb: BoardSketchEdge = {
+        id: newId(),
+        board_id,
+        source_kind: "sketch",
+        source_id: junction.id,
+        target_kind: orig.target_kind,
+        target_id: orig.target_id,
+        line_style: orig.line_style,
+        label: "",
+        created_at: now,
+        updated_at: now,
+      };
+      const e_jc: BoardSketchEdge = {
+        id: newId(),
+        board_id,
+        source_kind: "sketch",
+        source_id: junction.id,
+        target_kind: "sketch",
+        target_id: child.id,
+        line_style: body.line_style ?? orig.line_style,
+        label: "",
+        created_at: now,
+        updated_at: now,
+      };
+      await db.board_sketch_nodes.bulkAdd([junction, child]);
+      await db.board_sketch_edges.put(edge_updated);
+      await db.board_sketch_edges.bulkAdd([e_jb, e_jc]);
+      await db.boards.update(board_id, { updated_at: now });
+      res = { junction, child, edge_updated, edges_created: [e_jb, e_jc] };
+    });
+    return res;
+  }
+
+  async batchCreateBoardSketch(
+    board_id: string,
+    body: {
+      nodes: {
+        temp_id: string;
+        text?: string;
+        role?: SketchNodeRole;
+        style?: SketchNodeStyle;
+        color?: string;
+        done?: 0 | 1;
+        x: number;
+        y: number;
+        w?: number;
+        h?: number;
+      }[];
+      edges: {
+        source_kind?: SketchEndpointKind;
+        source_id: string;
+        target_kind?: SketchEndpointKind;
+        target_id: string;
+        line_style?: SketchLineStyle;
+        label?: string;
+      }[];
+    },
+  ): Promise<{ nodes: BoardSketchNode[]; edges: BoardSketchEdge[] }> {
+    const now = utcNow();
+    const nodes: BoardSketchNode[] = [];
+    const edges: BoardSketchEdge[] = [];
+    await db.transaction(
+      "rw",
+      [db.boards, db.board_sketch_nodes, db.board_sketch_edges, db.board_cards, db.board_groups],
+      async () => {
+        const b = await db.boards.get(board_id);
+        if (!b) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+        const tempToReal = new Map<string, string>();
+        for (const n of body.nodes) {
+          const nid = newId();
+          tempToReal.set(n.temp_id, nid);
+          nodes.push({
+            id: nid,
+            board_id,
+            text: n.text ?? "",
+            role: n.role ?? "idea",
+            style: n.style ?? "box",
+            color: n.color || "slate",
+            done: n.done === 1 ? 1 : 0,
+            x: n.x,
+            y: n.y,
+            w: n.w ?? SKETCH_DEFAULT_W,
+            h: n.h ?? SKETCH_DEFAULT_H,
+            created_at: now,
+            updated_at: now,
+          });
+        }
+        await db.board_sketch_nodes.bulkAdd(nodes);
+        for (const e of body.edges) {
+          const sk = e.source_kind ?? "sketch";
+          const tk = e.target_kind ?? "sketch";
+          const sid = sk === "sketch" ? (tempToReal.get(e.source_id) ?? e.source_id) : e.source_id;
+          const tid = tk === "sketch" ? (tempToReal.get(e.target_id) ?? e.target_id) : e.target_id;
+          if (sk !== "sketch" && tk !== "sketch") {
+            throw new ApiError("VALIDATION_ERROR", "視覺連線至少一端必須是分支格或匯流點", 422);
+          }
+          if (sk === tk && sid === tid) {
+            throw new ApiError("VALIDATION_ERROR", "視覺連線不可連回自己", 422);
+          }
+          await this.assertSketchEndpointDexie(board_id, sk, sid);
+          await this.assertSketchEndpointDexie(board_id, tk, tid);
+          edges.push({
+            id: newId(),
+            board_id,
+            source_kind: sk,
+            source_id: sid,
+            target_kind: tk,
+            target_id: tid,
+            line_style: e.line_style ?? "smoothstep",
+            label: e.label ?? "",
+            created_at: now,
+            updated_at: now,
+          });
+        }
+        if (edges.length > 0) await db.board_sketch_edges.bulkAdd(edges);
+        await db.boards.update(board_id, { updated_at: now });
+      },
+    );
+    return { nodes, edges };
+  }
+
+  async transferSketch(
+    board_id: string,
+    body: { mode: "transfer" | "promote"; target_board_id?: string | null; delete_source?: boolean },
+  ): Promise<BoardSketchTransferResult> {
+    const now = utcNow();
+    let res!: BoardSketchTransferResult;
+    await db.transaction(
+      "rw",
+      [
+        db.boards,
+        db.board_cards,
+        db.board_groups,
+        db.board_notes,
+        db.board_sketch_nodes,
+        db.board_sketch_edges,
+        db.mind_nodes,
+        db.sync_tombstones,
+      ],
+      async () => {
+        const src = await db.boards.get(board_id);
+        if (!src) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+        if (body.mode === "promote") {
+          await db.boards.update(board_id, { kind: "board", updated_at: now });
+          res = {
+            transferred: true,
+            mode: "promote",
+            target_board_id: board_id,
+            moved_nodes: 0,
+            moved_edges: 0,
+            moved_groups: 0,
+            moved_notes: 0,
+            dropped_edges: 0,
+            source_deleted: false,
+          };
+          return;
+        }
+        const targetId = body.target_board_id;
+        if (!targetId) throw new ApiError("VALIDATION_ERROR", "轉入白板時必須指定目標白板", 422);
+        if (targetId === board_id) throw new ApiError("VALIDATION_ERROR", "目標白板不可與來源草稿相同", 422);
+        const target = await db.boards.get(targetId);
+        if (!target) throw new ApiError("NOT_FOUND", "目標白板不存在", 404, { board_id: targetId });
+
+        const targetBoxes = [
+          ...(await db.board_cards.where("board_id").equals(targetId).toArray()).map((c) => ({ x: c.x, y: c.y, h: c.h ?? 140 })),
+          ...(await db.board_notes.where("board_id").equals(targetId).toArray()).map((n) => ({ x: n.x, y: n.y, h: n.h ?? 420 })),
+          ...(await db.board_groups.where("board_id").equals(targetId).toArray()).map((g) => ({ x: g.x, y: g.y, h: g.h })),
+          ...(await db.board_sketch_nodes.where("board_id").equals(targetId).toArray()).map((n) => ({ x: n.x, y: n.y, h: n.h })),
+        ];
+        const anchorX = targetBoxes.length ? Math.min(...targetBoxes.map((b) => b.x)) : 100;
+        const anchorY = targetBoxes.length ? Math.max(...targetBoxes.map((b) => b.y + b.h)) + 80 : 100;
+
+        const srcNodes = await db.board_sketch_nodes.where("board_id").equals(board_id).toArray();
+        const srcGroups = await db.board_groups.where("board_id").equals(board_id).toArray();
+        const srcNotes = await db.board_notes.where("board_id").equals(board_id).toArray();
+        const srcEdges = await db.board_sketch_edges.where("board_id").equals(board_id).toArray();
+        const allSrc = [...srcNodes, ...srcGroups, ...srcNotes];
+        const dx = allSrc.length ? anchorX - Math.min(...allSrc.map((s) => s.x)) : 0;
+        const dy = allSrc.length ? anchorY - Math.min(...allSrc.map((s) => s.y)) : 0;
+
+        for (const n of srcNodes) {
+          await db.board_sketch_nodes.update(n.id, { board_id: targetId, x: n.x + dx, y: n.y + dy, updated_at: now });
+        }
+        for (const g of srcGroups) {
+          await db.board_groups.update(g.id, { board_id: targetId, x: g.x + dx, y: g.y + dy });
+        }
+        for (const n of srcNotes) {
+          await db.board_notes.update(n.id, { board_id: targetId, x: n.x + dx, y: n.y + dy });
+        }
+
+        const targetCards = new Set(
+          (await db.board_cards.where("board_id").equals(targetId).toArray()).map((c) => c.card_id),
+        );
+        let moved_edges = 0;
+        let dropped_edges = 0;
+        for (const e of srcEdges) {
+          const okSrc = e.source_kind !== "card" || targetCards.has(e.source_id);
+          const okTgt = e.target_kind !== "card" || targetCards.has(e.target_id);
+          if (okSrc && okTgt) {
+            await db.board_sketch_edges.update(e.id, { board_id: targetId, updated_at: now });
+            moved_edges++;
+          } else {
+            await db.board_sketch_edges.delete(e.id);
+            dropped_edges++;
+          }
+        }
+        await db.boards.update(targetId, { updated_at: now });
+
+        let source_deleted = false;
+        if (body.delete_source !== false) {
+          const hasOther =
+            (await db.board_cards.where("board_id").equals(board_id).count()) > 0 ||
+            (await db.mind_nodes.where("board_id").equals(board_id).count()) > 0;
+          if (!hasOther) {
+            await db.boards.delete(board_id);
+            await recordTombstone("board", board_id, src.name, now);
+            source_deleted = true;
+          }
+        }
+        res = {
+          transferred: true,
+          mode: "transfer",
+          target_board_id: targetId,
+          moved_nodes: srcNodes.length,
+          moved_edges,
+          moved_groups: srcGroups.length,
+          moved_notes: srcNotes.length,
+          dropped_edges,
+          source_deleted,
+        };
+      },
+    );
+    return res;
   }
 
   // ---- 同步：匯出 JSON 封包 ----
@@ -1248,7 +1915,12 @@ export class IndexedDbDriver implements StorageDriver {
     });
 
     const rawBoards = await db.boards.toArray();
-    const boards = rawBoards.map((b) => ({ id: b.id, name: b.name, mindmap_title: b.mindmap_title ?? "" }));
+    const boards = rawBoards.map((b) => ({
+      id: b.id,
+      name: b.name,
+      kind: b.kind ?? "board",
+      mindmap_title: b.mindmap_title ?? "",
+    }));
 
     const rawBcs = await db.board_cards.toArray();
     const board_cards = rawBcs.map((bc) => ({
@@ -1262,6 +1934,12 @@ export class IndexedDbDriver implements StorageDriver {
 
     const board_groups = await db.board_groups.toArray();
     const board_notes = await db.board_notes.toArray();
+    const board_sketch_nodes = (await db.board_sketch_nodes.toArray()).sort(
+      (a, b) => a.board_id.localeCompare(b.board_id) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
+    );
+    const board_sketch_edges = (await db.board_sketch_edges.toArray()).sort(
+      (a, b) => a.board_id.localeCompare(b.board_id) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
+    );
     const daily_streams: DailyStreamSyncItem[] = (await db.daily_streams.toArray()).sort(
       (a, b) => a.day.localeCompare(b.day) || a.position - b.position,
     );
@@ -1292,6 +1970,9 @@ export class IndexedDbDriver implements StorageDriver {
       board_cards,
       board_groups,
       board_notes,
+      board_sketch_nodes,
+      board_sketch_edges,
+      sketch_board_ids: rawBoards.map((b) => b.id),
       daily_streams,
       daily_stream_cards,
       mind_nodes,
@@ -1325,6 +2006,9 @@ export class IndexedDbDriver implements StorageDriver {
     if ((pkg.daily_streams === undefined) !== (pkg.daily_stream_cards === undefined)) {
       throw new ApiError("VALIDATION_ERROR", "daily_streams 與 daily_stream_cards 必須同時提供或同時省略", 422);
     }
+    if ((pkg.board_sketch_nodes === undefined) !== (pkg.board_sketch_edges === undefined)) {
+      throw new ApiError("VALIDATION_ERROR", "board_sketch_nodes 與 board_sketch_edges 必須同時提供或同時省略", 422);
+    }
     for (const s of pkg.daily_streams ?? []) {
       validateDailyStreamInvariants(s);
     }
@@ -1344,6 +2028,8 @@ export class IndexedDbDriver implements StorageDriver {
         db.board_cards,
         db.board_groups,
         db.board_notes,
+        db.board_sketch_nodes,
+        db.board_sketch_edges,
         db.daily_streams,
         db.daily_stream_cards,
         db.mind_nodes,
@@ -1353,10 +2039,16 @@ export class IndexedDbDriver implements StorageDriver {
       async () => {
         // 便利貼：封包沒帶 board_notes（舊版匯出）時，清空前先留下本機的，避免覆蓋同步悄悄刪光便利貼
         const keptNotes = Array.isArray(pkg.board_notes) ? null : await db.board_notes.toArray();
+        const keptSketchNodes = Array.isArray(pkg.board_sketch_nodes) ? null : await db.board_sketch_nodes.toArray();
+        const keptSketchEdges = Array.isArray(pkg.board_sketch_edges) ? null : await db.board_sketch_edges.toArray();
         const keptMindNodes = Array.isArray(pkg.mind_nodes) ? null : await db.mind_nodes.toArray();
         const keptTombstones = Array.isArray(pkg.tombstones) ? null : await db.sync_tombstones.toArray();
+        const prevBoards = await db.boards.toArray();
         const keptMindmapTitle = new Map<string, string>(
-          (await db.boards.toArray()).map((b) => [b.id, b.mindmap_title ?? ""] as [string, string]),
+          prevBoards.map((b) => [b.id, b.mindmap_title ?? ""] as [string, string]),
+        );
+        const keptBoardKind = new Map<string, BoardKind>(
+          prevBoards.map((b) => [b.id, b.kind ?? "board"] as [string, BoardKind]),
         );
         // 日誌：封包沒帶 daily_streams（舊版匯出）時，清空前先留下本機的，覆蓋後對仍存在的卡片補回綁定與已轉卡片標記
         const hasIncomingDaily = Array.isArray(pkg.daily_streams);
@@ -1372,7 +2064,7 @@ export class IndexedDbDriver implements StorageDriver {
         const questionByBoard = new Map<string, BoardQuestion>(
           Array.isArray(pkg.board_questions)
             ? pkg.board_questions.map(({ board_id, ...q }) => [board_id, q] as [string, BoardQuestion])
-            : (await db.boards.toArray())
+            : prevBoards
                 .filter((b) => b.question)
                 .map((b) => [b.id, b.question as BoardQuestion] as [string, BoardQuestion]),
         );
@@ -1387,6 +2079,8 @@ export class IndexedDbDriver implements StorageDriver {
         await db.board_cards.clear();
         await db.board_groups.clear();
         await db.board_notes.clear();
+        await db.board_sketch_nodes.clear();
+        await db.board_sketch_edges.clear();
         await db.daily_streams.clear();
         await db.daily_stream_cards.clear();
         await db.mind_nodes.clear();
@@ -1469,6 +2163,7 @@ export class IndexedDbDriver implements StorageDriver {
           const boardMeta = b as {
             id: string;
             name: string;
+            kind?: BoardKind;
             mindmap_title?: string;
             created_at?: string;
             updated_at?: string;
@@ -1476,6 +2171,7 @@ export class IndexedDbDriver implements StorageDriver {
           await db.boards.put({
             id: boardMeta.id,
             name: boardMeta.name,
+            kind: boardMeta.kind ?? keptBoardKind.get(boardMeta.id) ?? "board",
             mindmap_title:
               boardMeta.mindmap_title !== undefined
                 ? boardMeta.mindmap_title
@@ -1564,6 +2260,59 @@ export class IndexedDbDriver implements StorageDriver {
               h: n.h,
               color: n.color ?? "amber",
               created_at: n.created_at || utcNow(),
+            });
+          }
+        }
+
+        // 8.2 自由心智圖分支格與視覺連線：封包缺席時保留本機既有資料並修剪失效端點
+        const importedGroupKeys = new Set<string>(
+          ((pkg as any).board_groups ?? [])
+            .filter((bg: BoardGroup) => importedBoardIds.has(bg.board_id))
+            .map((bg: BoardGroup) => `${bg.board_id}:${bg.id}`),
+        );
+        const importedSketchKeys = new Set<string>();
+        const sourceSketchNodes = pkg.board_sketch_nodes ?? keptSketchNodes ?? [];
+        for (const sn of sourceSketchNodes) {
+          if (importedBoardIds.has(sn.board_id)) {
+            await db.board_sketch_nodes.put({
+              id: sn.id,
+              board_id: sn.board_id,
+              text: sn.text ?? "",
+              role: sn.role ?? "idea",
+              style: sn.style ?? "box",
+              color: sn.color ?? "slate",
+              done: sn.done === 1 ? 1 : 0,
+              x: sn.x,
+              y: sn.y,
+              w: sn.w,
+              h: sn.h,
+              created_at: sn.created_at || utcNow(),
+              updated_at: sn.updated_at || utcNow(),
+            });
+            importedSketchKeys.add(`${sn.board_id}:${sn.id}`);
+          }
+        }
+        const sourceSketchEdges = pkg.board_sketch_edges ?? keptSketchEdges ?? [];
+        for (const se of sourceSketchEdges) {
+          if (!importedBoardIds.has(se.board_id)) continue;
+          const okSide = (k: SketchEndpointKind, eid: string) =>
+            k === "sketch"
+              ? importedSketchKeys.has(`${se.board_id}:${eid}`)
+              : k === "card"
+                ? seenBc.has(`${se.board_id}:${eid}`)
+                : importedGroupKeys.has(`${se.board_id}:${eid}`);
+          if (okSide(se.source_kind, se.source_id) && okSide(se.target_kind, se.target_id)) {
+            await db.board_sketch_edges.put({
+              id: se.id,
+              board_id: se.board_id,
+              source_kind: se.source_kind,
+              source_id: se.source_id,
+              target_kind: se.target_kind,
+              target_id: se.target_id,
+              line_style: se.line_style ?? "smoothstep",
+              label: se.label ?? "",
+              created_at: se.created_at || utcNow(),
+              updated_at: se.updated_at || utcNow(),
             });
           }
         }
@@ -1877,6 +2626,189 @@ export class IndexedDbDriver implements StorageDriver {
       }
     }
 
+    // 自由心智圖＋分組框＋便利貼原子差異比對（方案 2B／方案 B1）
+    const sketch_boards_updated: SyncSketchBoardDiff[] = [];
+    if (Array.isArray(pkg.board_sketch_nodes)) {
+      const localSnByB = new Map<string, BoardSketchNode[]>();
+      for (const n of await db.board_sketch_nodes.toArray()) {
+        const list = localSnByB.get(n.board_id) ?? [];
+        list.push(n);
+        localSnByB.set(n.board_id, list);
+      }
+      const localSeByB = new Map<string, BoardSketchEdge[]>();
+      for (const e of await db.board_sketch_edges.toArray()) {
+        const list = localSeByB.get(e.board_id) ?? [];
+        list.push(e);
+        localSeByB.set(e.board_id, list);
+      }
+      const localBgByB = new Map<string, BoardGroup[]>();
+      for (const g of await db.board_groups.toArray()) {
+        const list = localBgByB.get(g.board_id) ?? [];
+        list.push(g);
+        localBgByB.set(g.board_id, list);
+      }
+      const localBnByB = new Map<string, BoardNote[]>();
+      for (const n of await db.board_notes.toArray()) {
+        const list = localBnByB.get(n.board_id) ?? [];
+        list.push(n);
+        localBnByB.set(n.board_id, list);
+      }
+
+      const pkgSnByB = new Map<string, BoardSketchNode[]>();
+      for (const n of pkg.board_sketch_nodes) {
+        const list = pkgSnByB.get(n.board_id) ?? [];
+        list.push(n);
+        pkgSnByB.set(n.board_id, list);
+      }
+      const pkgSeByB = new Map<string, BoardSketchEdge[]>();
+      for (const e of pkg.board_sketch_edges ?? []) {
+        const list = pkgSeByB.get(e.board_id) ?? [];
+        list.push(e);
+        pkgSeByB.set(e.board_id, list);
+      }
+      const pkgBgByB = new Map<string, BoardGroup[]>();
+      for (const g of pkg.board_groups ?? []) {
+        const list = pkgBgByB.get(g.board_id) ?? [];
+        list.push(g);
+        pkgBgByB.set(g.board_id, list);
+      }
+      const pkgBnByB = new Map<string, BoardNote[]>();
+      for (const n of pkg.board_notes ?? []) {
+        const list = pkgBnByB.get(n.board_id) ?? [];
+        list.push(n);
+        pkgBnByB.set(n.board_id, list);
+      }
+
+      const targetSketchBoards =
+        pkg.sketch_board_ids !== undefined
+          ? Array.from(new Set(pkg.sketch_board_ids))
+          : Array.from(
+              new Set([
+                ...pkgSnByB.keys(),
+                ...pkgSeByB.keys(),
+                ...(pkg.boards ?? []).filter((b) => b.kind === "sketch").map((b) => b.id),
+              ]),
+            );
+
+      const countDiff = <T extends { id: string }>(
+        oldArr: T[],
+        newArr: T[],
+        eq: (a: T, b: T) => boolean,
+      ) => {
+        const om = new Map(oldArr.map((x) => [x.id, x]));
+        const nm = new Map(newArr.map((x) => [x.id, x]));
+        let add = 0;
+        let upd = 0;
+        let rem = 0;
+        for (const [k, v] of nm) {
+          const ov = om.get(k);
+          if (!ov) add++;
+          else if (!eq(ov, v)) upd++;
+        }
+        for (const k of om.keys()) {
+          if (!nm.has(k)) rem++;
+        }
+        return [add, upd, rem] as const;
+      };
+
+      for (const bid of targetSketchBoards) {
+        const localB = localBoardsMap.get(bid);
+        const pkgB = pkgBoardsMap.get(bid);
+        if (!localB && !pkgB) continue;
+        const oldKind: BoardKind = localB?.kind ?? "board";
+        const newKind: BoardKind = pkgB?.kind ?? oldKind;
+        const oldNodes = localSnByB.get(bid) ?? [];
+        const newNodes = pkgSnByB.get(bid) ?? [];
+        const oldEdges = localSeByB.get(bid) ?? [];
+        const newEdges = pkgSeByB.get(bid) ?? [];
+        const oldGroups = localBgByB.get(bid) ?? [];
+        const newGroups = pkgBgByB.get(bid) ?? [];
+        const oldNotes = localBnByB.get(bid) ?? [];
+        const newNotes = Array.isArray(pkg.board_notes) ? (pkgBnByB.get(bid) ?? []) : oldNotes;
+
+        const oldVer = localB ? sketchBundleVersion(oldKind, oldNodes, oldEdges, oldGroups, oldNotes) : "";
+        const newVer = sketchBundleVersion(newKind, newNodes, newEdges, newGroups, newNotes);
+        const isNewBoard = !localB;
+        if (isNewBoard || oldVer !== newVer) {
+          const [nAdd, nUpd, nRem] = countDiff(
+            oldNodes,
+            newNodes,
+            (a, b) =>
+              a.text === b.text &&
+              a.role === b.role &&
+              a.style === b.style &&
+              a.color === b.color &&
+              (a.done ? 1 : 0) === (b.done ? 1 : 0) &&
+              +a.x.toFixed(4) === +b.x.toFixed(4) &&
+              +a.y.toFixed(4) === +b.y.toFixed(4) &&
+              +a.w.toFixed(4) === +b.w.toFixed(4) &&
+              +a.h.toFixed(4) === +b.h.toFixed(4),
+          );
+          const [eAdd, eUpd, eRem] = countDiff(
+            oldEdges,
+            newEdges,
+            (a, b) =>
+              a.source_kind === b.source_kind &&
+              a.source_id === b.source_id &&
+              a.target_kind === b.target_kind &&
+              a.target_id === b.target_id &&
+              a.line_style === b.line_style &&
+              a.label === b.label,
+          );
+          const [gAdd, gUpd, gRem] = countDiff(
+            oldGroups,
+            newGroups,
+            (a, b) =>
+              a.label === b.label &&
+              a.color === b.color &&
+              +a.x.toFixed(4) === +b.x.toFixed(4) &&
+              +a.y.toFixed(4) === +b.y.toFixed(4) &&
+              +a.w.toFixed(4) === +b.w.toFixed(4) &&
+              +a.h.toFixed(4) === +b.h.toFixed(4),
+          );
+          const [ntAdd, ntUpd, ntRem] = countDiff(
+            oldNotes,
+            newNotes,
+            (a, b) =>
+              a.text === b.text &&
+              a.color === b.color &&
+              +a.x.toFixed(4) === +b.x.toFixed(4) &&
+              +a.y.toFixed(4) === +b.y.toFixed(4) &&
+              +a.w.toFixed(4) === +b.w.toFixed(4) &&
+              +(a.h ?? 420).toFixed(4) === +(b.h ?? 420).toFixed(4),
+          );
+          let oldTs = "";
+          for (const x of [...oldNodes, ...oldEdges]) {
+            if (!oldTs || isoGt(x.updated_at, oldTs)) oldTs = x.updated_at;
+          }
+          if (!oldTs && localB) oldTs = localB.updated_at ?? "";
+          let newTs = "";
+          for (const x of [...newNodes, ...newEdges]) {
+            if (!newTs || isoGt(x.updated_at, newTs)) newTs = x.updated_at;
+          }
+          if (!newTs) newTs = pkg.exported_at;
+          sketch_boards_updated.push({
+            board_id: bid,
+            board_name: localB?.name ?? pkgB?.name ?? bid,
+            board_kind: newKind,
+            is_new_board: isNewBoard,
+            nodes_added: nAdd,
+            nodes_updated: nUpd,
+            nodes_removed: nRem,
+            edges_added: eAdd,
+            edges_updated: eUpd,
+            edges_removed: eRem,
+            groups_changed: gAdd + gUpd + gRem,
+            notes_changed: ntAdd + ntUpd + ntRem,
+            old_version: oldVer,
+            old_updated_at: oldTs,
+            new_updated_at: newTs,
+            is_newer: isNewBoard || !oldTs || isoGe(newTs, oldTs),
+          });
+        }
+      }
+    }
+
     const tombstones_pending: SyncTombstonePending[] = [];
     for (const tb of pkg.tombstones ?? []) {
       let localExists = false;
@@ -1953,6 +2885,7 @@ export class IndexedDbDriver implements StorageDriver {
       daily_streams_unchanged_count,
       daily_stream_cards_new,
       mindmaps_updated,
+      sketch_boards_updated,
       tombstones_pending,
     };
   }
@@ -1981,6 +2914,8 @@ export class IndexedDbDriver implements StorageDriver {
       daily_stream_cards_added: 0,
       links_updated: 0,
       mindmaps_applied: 0,
+      sketch_boards_applied: 0,
+      sketch_edges_skipped: 0,
       tombstones_applied: 0,
     };
 
@@ -1994,12 +2929,17 @@ export class IndexedDbDriver implements StorageDriver {
         db.links,
         db.boards,
         db.board_cards,
+        db.board_groups,
+        db.board_notes,
+        db.board_sketch_nodes,
+        db.board_sketch_edges,
         db.daily_streams,
         db.daily_stream_cards,
         db.mind_nodes,
         db.sync_tombstones,
       ],
       async () => {
+        const createdBoardsInTx = new Set<string>();
         // 1. 依拓撲順序新增標籤並處理同層同名合併
         const tagRemap = new Map<string, string>();
         const existingTags = await db.tags.toArray();
@@ -2177,10 +3117,12 @@ export class IndexedDbDriver implements StorageDriver {
             await db.boards.add({
               id: bc.board_id,
               name: srcBoard.name,
+              kind: srcBoard.kind ?? "board",
               created_at: now,
               updated_at: now,
               question: pkgQuestionMap.get(bc.board_id) ?? null,
             });
+            createdBoardsInTx.add(bc.board_id);
             applied.boards_created++;
           }
 
@@ -2314,11 +3256,13 @@ export class IndexedDbDriver implements StorageDriver {
             await db.boards.add({
               id: bid,
               name: srcB.name,
+              kind: srcB.kind ?? "board",
               mindmap_title: srcB.mindmap_title ?? "",
               created_at: now,
               updated_at: now,
               question: null,
             });
+            createdBoardsInTx.add(bid);
             applied.boards_created++;
           } else if (srcB && srcB.mindmap_title !== undefined) {
             await db.boards.update(bid, { mindmap_title: srcB.mindmap_title, updated_at: utcNow() });
@@ -2359,6 +3303,176 @@ export class IndexedDbDriver implements StorageDriver {
           applied.mindmaps_applied++;
         }
 
+        // 8b. 自由心智圖＋分組框＋便利貼原子合併（方案 2B／方案 B1）：不動正式 board_cards 與語意 links
+        if (payload.sketch_board_ids_to_apply && payload.sketch_board_ids_to_apply.length > 0) {
+          if (!Array.isArray(pkg.board_sketch_nodes) || !Array.isArray(pkg.board_sketch_edges)) {
+            throw new ApiError("VALIDATION_ERROR", "封包缺少 board_sketch_nodes／board_sketch_edges，無法套用自由心智圖更新", 422);
+          }
+          const pkgSnByB = new Map<string, BoardSketchNode[]>();
+          for (const sn of pkg.board_sketch_nodes) {
+            const list = pkgSnByB.get(sn.board_id) ?? [];
+            list.push(sn);
+            pkgSnByB.set(sn.board_id, list);
+          }
+          const pkgSeByB = new Map<string, BoardSketchEdge[]>();
+          for (const se of pkg.board_sketch_edges) {
+            const list = pkgSeByB.get(se.board_id) ?? [];
+            list.push(se);
+            pkgSeByB.set(se.board_id, list);
+          }
+          const pkgBgByB = new Map<string, BoardGroup[]>();
+          for (const bg of pkg.board_groups ?? []) {
+            const list = pkgBgByB.get(bg.board_id) ?? [];
+            list.push(bg);
+            pkgBgByB.set(bg.board_id, list);
+          }
+          const pkgBnByB = new Map<string, BoardNote[]>();
+          for (const bn of pkg.board_notes ?? []) {
+            const list = pkgBnByB.get(bn.board_id) ?? [];
+            list.push(bn);
+            pkgBnByB.set(bn.board_id, list);
+          }
+
+          for (const bid of Array.from(new Set(payload.sketch_board_ids_to_apply))) {
+            const seenVer = payload.sketch_expected_versions?.[bid];
+            if (seenVer === undefined) {
+              throw new ApiError(
+                "VALIDATION_ERROR",
+                "套用自由心智圖更新時缺少比對當下的版本簽章，請重新拉取比對差異後再套用",
+                422,
+                { board_id: bid },
+              );
+            }
+            const boardRow = await db.boards.get(bid);
+            let curVer = "";
+            if (boardRow && !createdBoardsInTx.has(bid)) {
+              const [curNodes, curEdges, curGroups, curNotes] = await Promise.all([
+                db.board_sketch_nodes.where("board_id").equals(bid).toArray(),
+                db.board_sketch_edges.where("board_id").equals(bid).toArray(),
+                db.board_groups.where("board_id").equals(bid).toArray(),
+                db.board_notes.where("board_id").equals(bid).toArray(),
+              ]);
+              curVer = sketchBundleVersion(boardRow.kind ?? "board", curNodes, curEdges, curGroups, curNotes);
+            }
+            if (curVer !== seenVer) {
+              throw new ApiError(
+                "STALE_VERSION",
+                `白板「${boardRow?.name ?? bid}」的自由心智圖／分組框／便利貼在比對差異後又被修改過，請重新拉取比對差異後再套用`,
+                409,
+                { board_id: bid },
+              );
+            }
+
+            const srcB = boardMap.get(bid);
+            const now = utcNow();
+            if (!boardRow) {
+              if (!srcB) {
+                throw new ApiError("NOT_FOUND", "封包中找不到該自由心智圖所屬的白板資訊", 404, { board_id: bid });
+              }
+              await db.boards.add({
+                id: bid,
+                name: srcB.name,
+                kind: srcB.kind ?? "board",
+                mindmap_title: srcB.mindmap_title ?? "",
+                created_at: now,
+                updated_at: now,
+                question: null,
+              });
+              createdBoardsInTx.add(bid);
+              applied.boards_created++;
+            } else if (srcB && (srcB.kind ?? "board") === "sketch" && (boardRow.kind ?? "board") === "sketch") {
+              await db.boards.update(bid, { name: srcB.name, updated_at: now });
+            } else {
+              await db.boards.update(bid, { updated_at: now });
+            }
+
+            await db.board_sketch_edges.where("board_id").equals(bid).delete();
+            await db.board_sketch_nodes.where("board_id").equals(bid).delete();
+            await db.board_groups.where("board_id").equals(bid).delete();
+            const hasNotesInPkg = Array.isArray(pkg.board_notes);
+            if (hasNotesInPkg) {
+              await db.board_notes.where("board_id").equals(bid).delete();
+            }
+
+            const inGroups = pkgBgByB.get(bid) ?? [];
+            for (const g of inGroups) {
+              await db.board_groups.put({
+                id: g.id,
+                board_id: bid,
+                label: g.label,
+                x: g.x,
+                y: g.y,
+                w: g.w,
+                h: g.h,
+                color: g.color,
+                created_at: g.created_at || now,
+              });
+            }
+            if (hasNotesInPkg) {
+              for (const n of pkgBnByB.get(bid) ?? []) {
+                await db.board_notes.put({
+                  id: n.id,
+                  board_id: bid,
+                  text: n.text,
+                  x: n.x,
+                  y: n.y,
+                  w: n.w,
+                  h: n.h ?? 420,
+                  color: n.color,
+                  created_at: n.created_at || now,
+                });
+              }
+            }
+
+            const inNodes = pkgSnByB.get(bid) ?? [];
+            for (const sn of inNodes) {
+              await db.board_sketch_nodes.put({
+                id: sn.id,
+                board_id: bid,
+                text: sn.text,
+                role: sn.role,
+                style: sn.style,
+                color: sn.color,
+                done: sn.done ? 1 : 0,
+                x: sn.x,
+                y: sn.y,
+                w: sn.w,
+                h: sn.h,
+                created_at: sn.created_at || now,
+                updated_at: sn.updated_at || now,
+              });
+            }
+
+            const validSketch = new Set(inNodes.map((n) => n.id));
+            const validGroups = new Set(inGroups.map((g) => g.id));
+            const bcRows = await db.board_cards.where("board_id").equals(bid).toArray();
+            const validCards = new Set(bcRows.map((r) => r.card_id));
+            for (const se of pkgSeByB.get(bid) ?? []) {
+              const okEndpoint = (k: SketchEndpointKind, eid: string) =>
+                (k === "sketch" && validSketch.has(eid)) ||
+                (k === "group" && validGroups.has(eid)) ||
+                (k === "card" && validCards.has(eid));
+              if (!okEndpoint(se.source_kind, se.source_id) || !okEndpoint(se.target_kind, se.target_id)) {
+                applied.sketch_edges_skipped++;
+                continue;
+              }
+              await db.board_sketch_edges.put({
+                id: se.id,
+                board_id: bid,
+                source_kind: se.source_kind,
+                source_id: se.source_id,
+                target_kind: se.target_kind,
+                target_id: se.target_id,
+                line_style: se.line_style,
+                label: se.label,
+                created_at: se.created_at || now,
+                updated_at: se.updated_at || now,
+              });
+            }
+            applied.sketch_boards_applied++;
+          }
+        }
+
         // 9. 刪除紀錄（B2）依子到父順序套用
         const tbOrder: Record<TombstoneEntityType, number> = {
           daily_stream_card: 0,
@@ -2390,6 +3504,15 @@ export class IndexedDbDriver implements StorageDriver {
             const [bid, cid] = tb.entity_key.split("|");
             if (bid && cid) {
               removed = (await db.board_cards.where({ board_id: bid, card_id: cid }).delete()) > 0;
+              await db.board_sketch_edges
+                .where("board_id")
+                .equals(bid)
+                .filter(
+                  (e) =>
+                    (e.source_kind === "card" && e.source_id === cid) ||
+                    (e.target_kind === "card" && e.target_id === cid),
+                )
+                .delete();
             }
           } else if (tb.entity_type === "card_tag") {
             const [cid, tid] = tb.entity_key.split("|");
@@ -2423,6 +3546,13 @@ export class IndexedDbDriver implements StorageDriver {
               await db.card_tags.where("card_id").equals(tb.entity_key).delete();
               await db.links.filter((l) => l.source_id === tb.entity_key || l.target_id === tb.entity_key).delete();
               await db.board_cards.where("card_id").equals(tb.entity_key).delete();
+              await db.board_sketch_edges
+                .filter(
+                  (e) =>
+                    (e.source_kind === "card" && e.source_id === tb.entity_key) ||
+                    (e.target_kind === "card" && e.target_id === tb.entity_key),
+                )
+                .delete();
               await db.daily_stream_cards.where("card_id").equals(tb.entity_key).delete();
               await db.daily_streams
                 .filter((s) => s.converted_card_id === tb.entity_key)
@@ -2464,6 +3594,8 @@ export class IndexedDbDriver implements StorageDriver {
               await db.board_cards.where("board_id").equals(tb.entity_key).delete();
               await db.board_groups.where("board_id").equals(tb.entity_key).delete();
               await db.board_notes.where("board_id").equals(tb.entity_key).delete();
+              await db.board_sketch_edges.where("board_id").equals(tb.entity_key).delete();
+              await db.board_sketch_nodes.where("board_id").equals(tb.entity_key).delete();
               await db.mind_nodes.where("board_id").equals(tb.entity_key).delete();
               removed = true;
             }

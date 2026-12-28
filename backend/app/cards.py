@@ -1049,6 +1049,94 @@ ACTIVITY_ROUTINE_LOGS_EXPORT_SQL = (
 )
 
 
+# 頭腦風暴分支格與視覺連線的匯出查詢（sync_export 與 sync_overwrite 共用，欄位變動時一起改）
+# @depends-on db.py::BOARD_SKETCH_DDL / schemas.SyncBoardSketchNodeItem／SyncBoardSketchEdgeItem
+BOARD_SKETCH_NODES_EXPORT_SQL = (
+    "SELECT id, board_id, text, role, style, color, done, x, y, w, h, created_at, updated_at "
+    "FROM board_sketch_nodes ORDER BY board_id, created_at, id"
+)
+BOARD_SKETCH_EDGES_EXPORT_SQL = (
+    "SELECT id, board_id, source_kind, source_id, target_kind, target_id, line_style, label, created_at, updated_at "
+    "FROM board_sketch_edges ORDER BY board_id, created_at, id"
+)
+
+
+def _sketch_bundle_fingerprint(
+    nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    groups: list[dict[str, Any]],
+    notes: list[dict[str, Any]],
+) -> str:
+    """決定性雜湊：同一端（sync_diff 與 sync_apply）以此比對單一白板的分支格＋連線＋分組框＋便利貼內容是否變更（不含 kind，避免升格後產生幽靈差異）。"""
+    payload = {
+        "nodes": sorted(
+            (
+                {
+                    "id": n["id"],
+                    "text": n.get("text", ""),
+                    "role": n.get("role", "idea"),
+                    "style": n.get("style", "box"),
+                    "color": n.get("color", "slate"),
+                    "done": int(n.get("done", 0)),
+                    "x": round(float(n["x"]), 4),
+                    "y": round(float(n["y"]), 4),
+                    "w": round(float(n["w"]), 4),
+                    "h": round(float(n["h"]), 4),
+                }
+                for n in nodes
+            ),
+            key=lambda r: r["id"],
+        ),
+        "edges": sorted(
+            (
+                {
+                    "id": e["id"],
+                    "source_kind": e["source_kind"],
+                    "source_id": e["source_id"],
+                    "target_kind": e["target_kind"],
+                    "target_id": e["target_id"],
+                    "line_style": e.get("line_style", "smoothstep"),
+                    "label": e.get("label", ""),
+                }
+                for e in edges
+            ),
+            key=lambda r: r["id"],
+        ),
+        "groups": sorted(
+            (
+                {
+                    "id": g["id"],
+                    "label": g.get("label", ""),
+                    "x": round(float(g["x"]), 4),
+                    "y": round(float(g["y"]), 4),
+                    "w": round(float(g["w"]), 4),
+                    "h": round(float(g["h"]), 4),
+                    "color": g.get("color", "slate"),
+                }
+                for g in groups
+            ),
+            key=lambda r: r["id"],
+        ),
+        "notes": sorted(
+            (
+                {
+                    "id": n["id"],
+                    "text": n.get("text", ""),
+                    "x": round(float(n["x"]), 4),
+                    "y": round(float(n["y"]), 4),
+                    "w": round(float(n["w"]), 4),
+                    "h": round(float(n["h"] if n.get("h") is not None else NOTE_DEFAULT_H), 4),
+                    "color": n.get("color", "amber"),
+                }
+                for n in notes
+            ),
+            key=lambda r: r["id"],
+        ),
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 @router.get("/sync/export")
 def sync_export(request: Request):
     with session(request, write=False) as conn:
@@ -1061,7 +1149,7 @@ def sync_export(request: Request):
 
         card_tags = conn.execute("SELECT card_id, tag_id FROM card_tags").fetchall()
         links = conn.execute("SELECT source_id, target_id, relation_type, status, reason, created_at FROM links").fetchall()
-        boards = conn.execute("SELECT id, name, mindmap_title, created_at, updated_at FROM boards ORDER BY name").fetchall()
+        boards = conn.execute("SELECT id, name, kind, mindmap_title, created_at, updated_at FROM boards ORDER BY name").fetchall()
         mind_nodes = conn.execute(
             """SELECT id, board_id, parent_id, sort_order, type, text, edge_label,
                       ref_id, ref_title_snapshot, collapsed, created_at, updated_at
@@ -1073,6 +1161,8 @@ def sync_export(request: Request):
         board_notes = conn.execute(
             "SELECT id, board_id, text, x, y, w, h, color, created_at FROM board_notes"
         ).fetchall()
+        board_sketch_nodes = conn.execute(BOARD_SKETCH_NODES_EXPORT_SQL).fetchall()
+        board_sketch_edges = conn.execute(BOARD_SKETCH_EDGES_EXPORT_SQL).fetchall()
         relation_patterns = conn.execute("SELECT id, label, template, bridge_tag_id, note, family, created_at FROM relation_patterns").fetchall()
         card_relations = conn.execute("SELECT card_id, pattern_id, role_a, role_b, result, free_sentence, updated_at FROM card_relations").fetchall()
         # @depends-on daily.py / db.py::DAILY_TABLES_DDL（日誌欄位變動時，這裡、sync_overwrite、schemas.SyncDailyStreamItem 一起改）
@@ -1113,6 +1203,9 @@ def sync_export(request: Request):
             "board_cards": [dict(bc) for bc in board_cards],
             "board_groups": [dict(bg) for bg in board_groups],
             "board_notes": [dict(bn) for bn in board_notes],
+            "board_sketch_nodes": [dict(sn) for sn in board_sketch_nodes],
+            "board_sketch_edges": [dict(se) for se in board_sketch_edges],
+            "sketch_board_ids": [b["id"] for b in boards],
             "board_questions": [dict(r) for r in conn.execute(BOARD_QUESTIONS_EXPORT_SQL).fetchall()],
             "question_relations": [dict(r) for r in conn.execute(QUESTION_RELATIONS_EXPORT_SQL).fetchall()],
             "board_images": [dict(r) for r in conn.execute(BOARD_IMAGES_EXPORT_SQL).fetchall()],
@@ -1291,8 +1384,13 @@ def sync_diff(pkg: SyncPackage, request: Request):
         ]
 
         db_boards = {
-            r["id"]: {"name": r["name"], "mindmap_title": r["mindmap_title"] or "", "updated_at": r["updated_at"]}
-            for r in conn.execute("SELECT id, name, mindmap_title, updated_at FROM boards").fetchall()
+            r["id"]: {
+                "name": r["name"],
+                "kind": r["kind"] or "board",
+                "mindmap_title": r["mindmap_title"] or "",
+                "updated_at": r["updated_at"],
+            }
+            for r in conn.execute("SELECT id, name, kind, mindmap_title, updated_at FROM boards").fetchall()
         }
         pkg_boards_map = {b.id: b for b in pkg.boards}
         db_mn_by_board: dict[str, dict[str, dict[str, Any]]] = {}
@@ -1362,6 +1460,179 @@ def sync_diff(pkg: SyncPackage, request: Request):
                         "is_newer": (not old_ts) or _iso_ge(new_ts, old_ts),
                     }
                 )
+
+        # 自由心智圖＋分組框＋便利貼原子差異比對（方案 2B／方案 B1）：僅在封包有帶 board_sketch_nodes 時比對
+        sketch_boards_updated = []
+        if pkg.board_sketch_nodes is not None:
+            db_sn_by_board: dict[str, dict[str, dict[str, Any]]] = {}
+            for r in conn.execute(BOARD_SKETCH_NODES_EXPORT_SQL).fetchall():
+                db_sn_by_board.setdefault(r["board_id"], {})[r["id"]] = dict(r)
+            db_se_by_board: dict[str, dict[str, dict[str, Any]]] = {}
+            for r in conn.execute(BOARD_SKETCH_EDGES_EXPORT_SQL).fetchall():
+                db_se_by_board.setdefault(r["board_id"], {})[r["id"]] = dict(r)
+            db_bg_by_board: dict[str, dict[str, dict[str, Any]]] = {}
+            for r in conn.execute("SELECT id, board_id, label, x, y, w, h, color, created_at FROM board_groups").fetchall():
+                db_bg_by_board.setdefault(r["board_id"], {})[r["id"]] = dict(r)
+            db_bn_by_board: dict[str, dict[str, dict[str, Any]]] = {}
+            for r in conn.execute("SELECT id, board_id, text, x, y, w, h, color, created_at FROM board_notes").fetchall():
+                db_bn_by_board.setdefault(r["board_id"], {})[r["id"]] = dict(r)
+
+            pkg_sn_by_board: dict[str, dict[str, dict[str, Any]]] = {}
+            for sn in pkg.board_sketch_nodes:
+                pkg_sn_by_board.setdefault(sn.board_id, {})[sn.id] = sn.model_dump(mode="json")
+            pkg_se_by_board: dict[str, dict[str, dict[str, Any]]] = {}
+            for se in pkg.board_sketch_edges or []:
+                pkg_se_by_board.setdefault(se.board_id, {})[se.id] = se.model_dump(mode="json")
+            pkg_bg_by_board: dict[str, dict[str, dict[str, Any]]] = {}
+            for bg in pkg.board_groups:
+                pkg_bg_by_board.setdefault(bg.board_id, {})[bg.id] = bg.model_dump(mode="json")
+            pkg_bn_by_board: dict[str, dict[str, dict[str, Any]]] = {}
+            for bn in pkg.board_notes or []:
+                pkg_bn_by_board.setdefault(bn.board_id, {})[bn.id] = bn.model_dump(mode="json")
+
+            target_sketch_boards = (
+                list(dict.fromkeys(pkg.sketch_board_ids))
+                if pkg.sketch_board_ids is not None
+                else list(
+                    dict.fromkeys(
+                        list(pkg_sn_by_board.keys())
+                        + list(pkg_se_by_board.keys())
+                        + [b.id for b in pkg.boards if b.kind and b.kind.value == "sketch"]
+                    )
+                )
+            )
+            for bid in target_sketch_boards:
+                db_b = db_boards.get(bid)
+                pkg_b = pkg_boards_map.get(bid)
+                if db_b is None and pkg_b is None:
+                    continue
+                old_kind = db_b["kind"] if db_b else "board"
+                new_kind = pkg_b.kind.value if (pkg_b and pkg_b.kind is not None) else old_kind
+                old_nodes = db_sn_by_board.get(bid, {})
+                new_nodes = pkg_sn_by_board.get(bid, {})
+                old_edges = db_se_by_board.get(bid, {})
+                new_edges = pkg_se_by_board.get(bid, {})
+                old_groups = db_bg_by_board.get(bid, {})
+                new_groups = pkg_bg_by_board.get(bid, {})
+                old_notes = db_bn_by_board.get(bid, {})
+                # 舊封包不含 board_notes 時以本機便利貼視同未變動，避免誤報刪除本機便利貼
+                new_notes = pkg_bn_by_board.get(bid, {}) if pkg.board_notes is not None else old_notes
+
+                old_ver = (
+                    _sketch_bundle_fingerprint(
+                        list(old_nodes.values()),
+                        list(old_edges.values()),
+                        list(old_groups.values()),
+                        list(old_notes.values()),
+                    )
+                    if db_b is not None
+                    else ""
+                )
+                new_ver = _sketch_bundle_fingerprint(
+                    list(new_nodes.values()),
+                    list(new_edges.values()),
+                    list(new_groups.values()),
+                    list(new_notes.values()),
+                )
+                is_new_board = db_b is None
+                name_changed = (
+                    not is_new_board
+                    and old_kind == "sketch"
+                    and new_kind == "sketch"
+                    and pkg_b is not None
+                    and pkg_b.name != db_b["name"]
+                )
+                if is_new_board or old_ver != new_ver or name_changed:
+                    def _count_diff(old_m, new_m, cmp_fn):
+                        added = sum(1 for k in new_m if k not in old_m)
+                        removed = sum(1 for k in old_m if k not in new_m)
+                        updated = sum(1 for k, nv in new_m.items() if k in old_m and not cmp_fn(old_m[k], nv))
+                        return added, updated, removed
+
+                    n_add, n_upd, n_rem = _count_diff(
+                        old_nodes,
+                        new_nodes,
+                        lambda a, b: (
+                            a["text"] == b["text"]
+                            and a["role"] == b["role"]
+                            and a["style"] == b["style"]
+                            and a["color"] == b["color"]
+                            and int(a["done"]) == int(b["done"])
+                            and round(float(a["x"]), 4) == round(float(b["x"]), 4)
+                            and round(float(a["y"]), 4) == round(float(b["y"]), 4)
+                            and round(float(a["w"]), 4) == round(float(b["w"]), 4)
+                            and round(float(a["h"]), 4) == round(float(b["h"]), 4)
+                        ),
+                    )
+                    e_add, e_upd, e_rem = _count_diff(
+                        old_edges,
+                        new_edges,
+                        lambda a, b: (
+                            a["source_kind"] == b["source_kind"]
+                            and a["source_id"] == b["source_id"]
+                            and a["target_kind"] == b["target_kind"]
+                            and a["target_id"] == b["target_id"]
+                            and a["line_style"] == b["line_style"]
+                            and a["label"] == b["label"]
+                        ),
+                    )
+                    g_add, g_upd, g_rem = _count_diff(
+                        old_groups,
+                        new_groups,
+                        lambda a, b: (
+                            a["label"] == b["label"]
+                            and a["color"] == b["color"]
+                            and round(float(a["x"]), 4) == round(float(b["x"]), 4)
+                            and round(float(a["y"]), 4) == round(float(b["y"]), 4)
+                            and round(float(a["w"]), 4) == round(float(b["w"]), 4)
+                            and round(float(a["h"]), 4) == round(float(b["h"]), 4)
+                        ),
+                    )
+                    nt_add, nt_upd, nt_rem = _count_diff(
+                        old_notes,
+                        new_notes,
+                        lambda a, b: (
+                            a["text"] == b["text"]
+                            and a["color"] == b["color"]
+                            and round(float(a["x"]), 4) == round(float(b["x"]), 4)
+                            and round(float(a["y"]), 4) == round(float(b["y"]), 4)
+                            and round(float(a["w"]), 4) == round(float(b["w"]), 4)
+                            and round(float(a["h"] if a.get("h") is not None else NOTE_DEFAULT_H), 4)
+                            == round(float(b["h"] if b.get("h") is not None else NOTE_DEFAULT_H), 4)
+                        ),
+                    )
+                    old_ts = max(
+                        [n["updated_at"] for n in old_nodes.values()] + [e["updated_at"] for e in old_edges.values()],
+                        default="",
+                    )
+                    if not old_ts and db_b:
+                        old_ts = db_b["updated_at"]
+                    new_ts = max(
+                        [n["updated_at"] for n in new_nodes.values()] + [e["updated_at"] for e in new_edges.values()],
+                        default="",
+                    ) or (pkg_b.updated_at if pkg_b and pkg_b.updated_at else "") or pkg.exported_at
+                    has_sketch_delta = (n_add + n_upd + n_rem + e_add + e_upd + e_rem) > 0
+                    is_newer = is_new_board or (has_sketch_delta and ((not old_ts) or _iso_gt(new_ts, old_ts)))
+                    sketch_boards_updated.append(
+                        {
+                            "board_id": bid,
+                            "board_name": db_b["name"] if db_b else (pkg_b.name if pkg_b else bid),
+                            "board_kind": new_kind,
+                            "is_new_board": is_new_board,
+                            "nodes_added": n_add,
+                            "nodes_updated": n_upd,
+                            "nodes_removed": n_rem,
+                            "edges_added": e_add,
+                            "edges_updated": e_upd,
+                            "edges_removed": e_rem,
+                            "groups_changed": g_add + g_upd + g_rem,
+                            "notes_changed": nt_add + nt_upd + nt_rem,
+                            "old_version": old_ver,
+                            "old_updated_at": old_ts,
+                            "new_updated_at": new_ts,
+                            "is_newer": is_newer,
+                        }
+                    )
 
         tombstones_pending = []
         for tb in pkg.tombstones or []:
@@ -1463,6 +1734,7 @@ def sync_diff(pkg: SyncPackage, request: Request):
             "daily_streams_unchanged_count": daily_streams_unchanged_count,
             "daily_stream_cards_new": daily_stream_cards_new,
             "mindmaps_updated": mindmaps_updated,
+            "sketch_boards_updated": sketch_boards_updated,
             "tombstones_pending": tombstones_pending,
         }
 
@@ -1790,6 +2062,8 @@ def sync_overwrite(pkg: SyncPackage, request: Request):
     relation_patterns_pruned = 0  # 保留本機關係句型時，因橋樑標籤已不在備份內而補不回的句型數量
     card_relations_pruned = 0  # 保留本機關係句時，因卡片已不存在或其句型被捨棄而補不回的筆數
     mind_nodes_pruned = 0  # 封包不含心智圖時，因所屬白板已不存在而補不回的節點數量
+    sketch_nodes_pruned = 0  # 封包不含自由心智圖時，因所屬白板已不存在而補不回的分支格數量
+    sketch_edges_pruned = 0  # 封包不含自由心智圖時，因端點不存在而補不回的視覺連線數量
     anatomy_pin_cards_pruned = 0  # 封包不含 3D 解剖點位時，因卡片已不存在而補不回的點位卡片綁定數量
     # 原因：下面的清空與重灌依賴 foreign_keys = OFF（不連鎖刪除、可任意順序清表）；
     # 在 BEGIN 之後才執行 PRAGMA 是空操作，所以改由 session 在開交易前關閉
@@ -1838,8 +2112,8 @@ def sync_overwrite(pkg: SyncPackage, request: Request):
                     for r in conn.execute("SELECT source_id, target_id, relation_type, created_at FROM links")
                 },
                 "boards": {
-                    r["id"]: (r["created_at"], r["updated_at"], r["mindmap_title"] or "")
-                    for r in conn.execute("SELECT id, created_at, updated_at, mindmap_title FROM boards")
+                    r["id"]: (r["created_at"], r["updated_at"], r["mindmap_title"] or "", r["kind"] or "board")
+                    for r in conn.execute("SELECT id, created_at, updated_at, mindmap_title, kind FROM boards")
                 },
                 "board_groups": {r["id"]: r["created_at"] for r in conn.execute("SELECT id, created_at FROM board_groups")},
                 "relation_patterns": {r["id"]: r["created_at"] for r in conn.execute("SELECT id, created_at FROM relation_patterns")},
@@ -1903,6 +2177,16 @@ def sync_overwrite(pkg: SyncPackage, request: Request):
             kept_image_links = (
                 [dict(r) for r in conn.execute(BOARD_IMAGE_LINKS_EXPORT_SQL)] if pkg.board_image_links is None else []
             )
+            # 自由心智圖：同樣必須在 DELETE FROM board_groups／board_cards／cards 之前留下，
+            # 因為 AFTER DELETE trigger 在 foreign_keys = OFF 時仍會執行
+            kept_sketch_nodes = (
+                [dict(r) for r in conn.execute(BOARD_SKETCH_NODES_EXPORT_SQL)] if pkg.board_sketch_nodes is None else []
+            )
+            kept_sketch_edges = (
+                [dict(r) for r in conn.execute(BOARD_SKETCH_EDGES_EXPORT_SQL)] if pkg.board_sketch_edges is None else []
+            )
+            conn.execute("DELETE FROM board_sketch_edges")
+            conn.execute("DELETE FROM board_sketch_nodes")
             conn.execute("DELETE FROM board_image_links")
             conn.execute("DELETE FROM board_images")
             conn.execute("DELETE FROM question_relations")
@@ -2040,11 +2324,21 @@ def sync_overwrite(pkg: SyncPackage, request: Request):
 
             # 5. 依序重灌：Boards, BoardCards, BoardGroups
             for b in pkg.boards:
-                local_created, local_updated, local_mm_title = local_ts["boards"].get(b.id, (None, None, ""))
+                local_created, local_updated, local_mm_title, local_kind = local_ts["boards"].get(
+                    b.id, (None, None, "", "board")
+                )
                 mm_title = b.mindmap_title if b.mindmap_title is not None else local_mm_title
+                b_kind = b.kind.value if b.kind is not None else local_kind
                 conn.execute(
-                    "INSERT INTO boards (id, name, mindmap_title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-                    (b.id, b.name, mm_title, b.created_at or local_created or now, b.updated_at or local_updated or now),
+                    "INSERT INTO boards (id, name, kind, mindmap_title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        b.id,
+                        b.name,
+                        b_kind,
+                        mm_title,
+                        b.created_at or local_created or now,
+                        b.updated_at or local_updated or now,
+                    ),
                 )
             for bc in pkg.board_cards:
                 conn.execute(
@@ -2128,6 +2422,65 @@ def sync_overwrite(pkg: SyncPackage, request: Request):
                     """INSERT INTO board_notes (id, board_id, text, x, y, w, h, color, created_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     row,
+                )
+
+            # 自由心智圖分支格與視覺連線：封包有帶就以封包為準；舊封包缺席（None）時保留本機既有資料並修剪失效端點
+            restored_on_board_cards = {(bc.board_id, bc.card_id) for bc in pkg.board_cards}
+            restored_on_board_groups = {(bg.board_id, bg.id) for bg in pkg.board_groups}
+            if pkg.board_sketch_nodes is not None:
+                sketch_node_rows = [sn.model_dump(mode="json") for sn in pkg.board_sketch_nodes]
+            else:
+                sketch_node_rows = [sn for sn in kept_sketch_nodes if sn["board_id"] in board_ids]
+                sketch_nodes_pruned = len(kept_sketch_nodes) - len(sketch_node_rows)
+            restored_on_board_sketch = {(sn["board_id"], sn["id"]) for sn in sketch_node_rows}
+
+            def _edge_endpoints_valid(e: dict[str, Any]) -> bool:
+                bid = e["board_id"]
+                if bid not in board_ids:
+                    return False
+                for kind_key, id_key in (("source_kind", "source_id"), ("target_kind", "target_id")):
+                    k, eid = e[kind_key], e[id_key]
+                    if k == "sketch" and (bid, eid) not in restored_on_board_sketch:
+                        return False
+                    if k == "card" and (bid, eid) not in restored_on_board_cards:
+                        return False
+                    if k == "group" and (bid, eid) not in restored_on_board_groups:
+                        return False
+                return True
+
+            if pkg.board_sketch_edges is not None:
+                sketch_edge_rows = [se.model_dump(mode="json") for se in pkg.board_sketch_edges]
+                bad_edges = [e for e in sketch_edge_rows if not _edge_endpoints_valid(e)]
+                if bad_edges:
+                    raise AppError(
+                        ErrorCode.VALIDATION_ERROR,
+                        "備份中有自由心智圖連線的端點不存在於同一塊白板上，無法還原",
+                        {"edges": bad_edges[:20], "count": len(bad_edges)},
+                    )
+            else:
+                sketch_edge_rows = [e for e in kept_sketch_edges if _edge_endpoints_valid(e)]
+                sketch_edges_pruned = len(kept_sketch_edges) - len(sketch_edge_rows)
+
+            for sn in sketch_node_rows:
+                conn.execute(
+                    """INSERT INTO board_sketch_nodes
+                       (id, board_id, text, role, style, color, done, x, y, w, h, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        sn["id"], sn["board_id"], sn["text"], sn["role"], sn["style"], sn["color"],
+                        int(sn["done"]), sn["x"], sn["y"], sn["w"], sn["h"], sn["created_at"], sn["updated_at"],
+                    ),
+                )
+            for se in sketch_edge_rows:
+                conn.execute(
+                    """INSERT INTO board_sketch_edges
+                       (id, board_id, source_kind, source_id, target_kind, target_id, line_style, label, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        se["id"], se["board_id"], se["source_kind"], se["source_id"],
+                        se["target_kind"], se["target_id"], se["line_style"], se["label"],
+                        se["created_at"], se["updated_at"],
+                    ),
                 )
 
             # 白板圖片與圖片連線：封包有帶就以封包為準（所屬白板不存在會被 foreign_key_check 擋下）；沒帶就沿用本機的，
@@ -2538,6 +2891,8 @@ def sync_overwrite(pkg: SyncPackage, request: Request):
         "image_links_pruned": image_links_pruned,
         "relation_patterns_pruned": relation_patterns_pruned,
         "mind_nodes_pruned": mind_nodes_pruned,
+        "sketch_nodes_pruned": sketch_nodes_pruned,
+        "sketch_edges_pruned": sketch_edges_pruned,
         "anatomy_pin_cards_pruned": anatomy_pin_cards_pruned,
     }
 
@@ -2567,10 +2922,13 @@ def sync_apply(payload: SyncApplyRequest, request: Request):
         "daily_stream_cards_added": 0,
         "links_updated": 0,
         "mindmaps_applied": 0,
+        "sketch_boards_applied": 0,
+        "sketch_edges_skipped": 0,
         "tombstones_applied": 0,
     }
 
     with session(request, write=True) as conn:
+        created_boards_in_tx: set[str] = set()
         # @depends-on schema.sql::tags.parent_id（即時外鍵，父標籤必須先於子標籤存在）
         # @depends-on schema.sql::uq_tags_sibling / uq_tags_root（同層同名唯一）
         # assumption: 封包內 tags 的順序不保證父先於子（iPad 端依 Dexie 主鍵順序匯出）
@@ -2756,9 +3114,10 @@ def sync_apply(payload: SyncApplyRequest, request: Request):
                 # 原因：boards 的 created_at、updated_at 都是 NOT NULL（schema.sql:124），少一個會直接 500
                 now = utc_now()
                 conn.execute(
-                    "INSERT INTO boards (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                    (board_id, src.name, now, now),
+                    "INSERT INTO boards (id, name, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (board_id, src.name, src.kind.value if src.kind is not None else "board", now, now),
                 )
+                created_boards_in_tx.add(board_id)
                 applied["boards_created"] += 1
 
             box = conn.execute(
@@ -2944,9 +3303,17 @@ def sync_apply(payload: SyncApplyRequest, request: Request):
                     raise AppError(ErrorCode.NOT_FOUND, "封包中找不到該心智圖所屬的白板資訊", {"board_id": bid})
                 now_b = utc_now()
                 conn.execute(
-                    "INSERT INTO boards (id, name, mindmap_title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-                    (bid, src_b.name, src_b.mindmap_title or "", now_b, now_b),
+                    "INSERT INTO boards (id, name, kind, mindmap_title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        bid,
+                        src_b.name,
+                        src_b.kind.value if src_b.kind is not None else "board",
+                        src_b.mindmap_title or "",
+                        now_b,
+                        now_b,
+                    ),
                 )
+                created_boards_in_tx.add(bid)
                 applied["boards_created"] += 1
             elif src_b is not None and src_b.mindmap_title is not None:
                 conn.execute(
@@ -3023,6 +3390,155 @@ def sync_apply(payload: SyncApplyRequest, request: Request):
                     if r["sort_order"] != idx:
                         conn.execute("UPDATE mind_nodes SET sort_order = ? WHERE id = ?", (idx, r["id"]))
             applied["mindmaps_applied"] += 1
+
+        # 自由心智圖＋分組框＋便利貼原子合併（方案 2B／方案 B1）：不動正式 board_cards 與語意 links
+        if payload.sketch_board_ids_to_apply:
+            if pkg.board_sketch_nodes is None or pkg.board_sketch_edges is None:
+                raise AppError(
+                    ErrorCode.VALIDATION_ERROR,
+                    "封包缺少 board_sketch_nodes／board_sketch_edges，無法套用自由心智圖更新",
+                )
+            pkg_sn_by_b: dict[str, list[dict[str, Any]]] = {}
+            for sn in pkg.board_sketch_nodes:
+                pkg_sn_by_b.setdefault(sn.board_id, []).append(sn.model_dump(mode="json"))
+            pkg_se_by_b: dict[str, list[dict[str, Any]]] = {}
+            for se in pkg.board_sketch_edges:
+                pkg_se_by_b.setdefault(se.board_id, []).append(se.model_dump(mode="json"))
+            pkg_bg_by_b: dict[str, list[dict[str, Any]]] = {}
+            for bg in pkg.board_groups:
+                pkg_bg_by_b.setdefault(bg.board_id, []).append(bg.model_dump(mode="json"))
+            pkg_bn_by_b: dict[str, list[dict[str, Any]]] = {}
+            for bn in pkg.board_notes or []:
+                pkg_bn_by_b.setdefault(bn.board_id, []).append(bn.model_dump(mode="json"))
+
+            for bid in list(dict.fromkeys(payload.sketch_board_ids_to_apply)):
+                seen_ver = payload.sketch_expected_versions.get(bid)
+                if seen_ver is None:
+                    raise AppError(
+                        ErrorCode.VALIDATION_ERROR,
+                        "套用自由心智圖更新時缺少比對當下的版本簽章，請重新拉取比對差異後再套用",
+                        {"board_id": bid},
+                    )
+                board_row = conn.execute("SELECT id, name, kind FROM boards WHERE id = ?", (bid,)).fetchone()
+                if board_row is None or bid in created_boards_in_tx:
+                    cur_ver = ""
+                else:
+                    cur_nodes = [
+                        dict(r)
+                        for r in conn.execute(
+                            "SELECT * FROM board_sketch_nodes WHERE board_id = ?", (bid,)
+                        ).fetchall()
+                    ]
+                    cur_edges = [
+                        dict(r)
+                        for r in conn.execute(
+                            "SELECT * FROM board_sketch_edges WHERE board_id = ?", (bid,)
+                        ).fetchall()
+                    ]
+                    cur_groups = [
+                        dict(r)
+                        for r in conn.execute("SELECT * FROM board_groups WHERE board_id = ?", (bid,)).fetchall()
+                    ]
+                    cur_notes = [
+                        dict(r)
+                        for r in conn.execute("SELECT * FROM board_notes WHERE board_id = ?", (bid,)).fetchall()
+                    ]
+                    cur_ver = _sketch_bundle_fingerprint(cur_nodes, cur_edges, cur_groups, cur_notes)
+                if cur_ver != seen_ver:
+                    raise AppError(
+                        ErrorCode.STALE_VERSION,
+                        f"白板「{board_row['name'] if board_row else bid}」的自由心智圖／分組框／便利貼在比對差異後又在電腦端被修改過，請重新拉取比對差異後再套用",
+                        {"board_id": bid},
+                    )
+
+                src_b = board_map.get(bid)
+                now_s = utc_now()
+                if board_row is None:
+                    if src_b is None:
+                        raise AppError(ErrorCode.NOT_FOUND, "封包中找不到該自由心智圖所屬的白板資訊", {"board_id": bid})
+                    conn.execute(
+                        "INSERT INTO boards (id, name, kind, mindmap_title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            bid,
+                            src_b.name,
+                            src_b.kind.value if src_b.kind is not None else "board",
+                            src_b.mindmap_title or "",
+                            now_s,
+                            now_s,
+                        ),
+                    )
+                    created_boards_in_tx.add(bid)
+                    applied["boards_created"] += 1
+                else:
+                    if src_b is not None and src_b.kind is not None and src_b.kind.value == "sketch" and (board_row["kind"] or "board") == "sketch":
+                        conn.execute("UPDATE boards SET name = ?, updated_at = ? WHERE id = ?", (src_b.name, now_s, bid))
+                    else:
+                        conn.execute("UPDATE boards SET updated_at = ? WHERE id = ?", (now_s, bid))
+
+                conn.execute("DELETE FROM board_sketch_edges WHERE board_id = ?", (bid,))
+                conn.execute("DELETE FROM board_sketch_nodes WHERE board_id = ?", (bid,))
+                conn.execute("DELETE FROM board_groups WHERE board_id = ?", (bid,))
+                if pkg.board_notes is not None:
+                    conn.execute("DELETE FROM board_notes WHERE board_id = ?", (bid,))
+
+                in_groups = pkg_bg_by_b.get(bid, [])
+                for g in in_groups:
+                    conn.execute(
+                        """INSERT INTO board_groups (id, board_id, label, x, y, w, h, color, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (g["id"], bid, g["label"], g["x"], g["y"], g["w"], g["h"], g["color"], g.get("created_at") or now_s),
+                    )
+                if pkg.board_notes is not None:
+                    for n in pkg_bn_by_b.get(bid, []):
+                        conn.execute(
+                            """INSERT INTO board_notes (id, board_id, text, x, y, w, h, color, created_at)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            (
+                                n["id"], bid, n["text"], n["x"], n["y"], n["w"],
+                                n["h"] if n.get("h") is not None else NOTE_DEFAULT_H,
+                                n["color"], n.get("created_at") or now_s,
+                            ),
+                        )
+
+                in_nodes = pkg_sn_by_b.get(bid, [])
+                for sn in in_nodes:
+                    conn.execute(
+                        """INSERT INTO board_sketch_nodes
+                           (id, board_id, text, role, style, color, done, x, y, w, h, created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            sn["id"], bid, sn["text"], sn["role"], sn["style"], sn["color"],
+                            int(sn["done"]), sn["x"], sn["y"], sn["w"], sn["h"],
+                            sn["created_at"], sn["updated_at"],
+                        ),
+                    )
+
+                valid_sketch = {sn["id"] for sn in in_nodes}
+                valid_groups = {g["id"] for g in in_groups}
+                valid_cards = {
+                    r["card_id"] for r in conn.execute("SELECT card_id FROM board_cards WHERE board_id = ?", (bid,))
+                }
+                for se in pkg_se_by_b.get(bid, []):
+                    ok = True
+                    for kind_key, id_key in (("source_kind", "source_id"), ("target_kind", "target_id")):
+                        k, eid = se[kind_key], se[id_key]
+                        if (k == "sketch" and eid not in valid_sketch) or (k == "group" and eid not in valid_groups) or (k == "card" and eid not in valid_cards):
+                            ok = False
+                            break
+                    if not ok:
+                        applied["sketch_edges_skipped"] += 1
+                        continue
+                    conn.execute(
+                        """INSERT INTO board_sketch_edges
+                           (id, board_id, source_kind, source_id, target_kind, target_id, line_style, label, created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            se["id"], bid, se["source_kind"], se["source_id"],
+                            se["target_kind"], se["target_id"], se["line_style"], se["label"],
+                            se["created_at"], se["updated_at"],
+                        ),
+                    )
+                applied["sketch_boards_applied"] += 1
 
         # 刪除紀錄（B2）依子到父順序套用，並在刪除後記錄至本機 sync_tombstones
         tb_order = {
