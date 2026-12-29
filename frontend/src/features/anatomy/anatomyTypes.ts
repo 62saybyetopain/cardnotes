@@ -646,7 +646,7 @@ export const PIN_LAYER_META: Readonly<Record<PinLayerType, PinLayerMeta>> = {
     symbol: '×',
     colorHex: 0x111827,
     cssColor: '#111827',
-    normalOffset: 0.0018,
+    normalOffset: 0.0028,
   },
   [PinLayerType.CC]: {
     type: PinLayerType.CC,
@@ -654,7 +654,7 @@ export const PIN_LAYER_META: Readonly<Record<PinLayerType, PinLayerMeta>> = {
     symbol: '◆',
     colorHex: 0xf59e0b,
     cssColor: '#f59e0b',
-    normalOffset: 0.0026,
+    normalOffset: 0.0034,
   },
   [PinLayerType.ACUPOINT]: {
     type: PinLayerType.ACUPOINT,
@@ -662,7 +662,7 @@ export const PIN_LAYER_META: Readonly<Record<PinLayerType, PinLayerMeta>> = {
     symbol: '○',
     colorHex: 0x10b981,
     cssColor: '#10b981',
-    normalOffset: 0.0034,
+    normalOffset: 0.004,
   },
 };
 
@@ -686,5 +686,24 @@ export const MUSCLE_FUNCTION_META: Readonly<
   },
 };
 
-export const SKIN_RAYCAST_OPACITY_THRESHOLD = 0.9;
+export enum IsolateOthersMode {
+  DIM = 'dim',
+  HIDE = 'hide',
+}
+
+export interface MuscleIsolateState {
+  readonly targetMeshName: string;
+  readonly othersMode: IsolateOthersMode;
+  readonly othersOpacity: number;
+  readonly keepSkeleton: boolean;
+  readonly includeContralateral: boolean;
+}
+
+export const ISOLATE_DEFAULT_OPACITY = 0.12;
+export const ISOLATE_MIN_OPACITY = 0.05;
+export const ISOLATE_MAX_OPACITY = 0.5;
+
+export const SKIN_FULL_SLIDER_VALUE = 0.95;
+export const SKIN_BRONZE_SLIDER_VALUE = 0.975;
+export const SKIN_RAYCAST_OPACITY_THRESHOLD = SKIN_FULL_SLIDER_VALUE;
 export const DEEP_LAYER_RAYCAST_OPACITY_THRESHOLD = 0.35;

@@ -27,10 +27,14 @@ import {
   CunRulerState,
   DEEP_LAYER_RAYCAST_OPACITY_THRESHOLD,
   HoverTarget,
+  ISOLATE_MAX_OPACITY,
+  ISOLATE_MIN_OPACITY,
   InteractionToolMode,
+  IsolateOthersMode,
   LayerLoadStatus,
   LayerRuntimeState,
   MUSCLE_FUNCTION_META,
+  MuscleIsolateState,
   NavigationMode,
   PIN_LAYER_META,
   PinDisambiguationEvent,
@@ -42,6 +46,7 @@ import {
   PinSurfacePlacement,
   ReferredPainLevel,
   ReferredPainSpot,
+  SKIN_FULL_SLIDER_VALUE,
   SKIN_RAYCAST_OPACITY_THRESHOLD,
   SelectionKind,
   SequenceNonMemberMode,
@@ -49,6 +54,7 @@ import {
 } from './anatomyTypes';
 import {
   classifyMeshSubLayer,
+  matchesMuscleIsolateTarget,
   resolveMuscleFunction,
   splitSideSuffix,
   translateAnatomyName,
@@ -67,6 +73,7 @@ import {
   createPinMarkerResources,
   createReferredPainShaderMaterial,
   getPinMaterialKey,
+  syncPinMarkerMaterialMode,
   updateReferredPainUniforms,
 } from './anatomyPinVisuals';
 import { clearCunRulerGroup, rebuildCunRulerGroup } from './anatomyCunRuler';
@@ -75,6 +82,8 @@ import {
   attachSkinEnvMap,
   createLoincloth,
   createSkinEnvMap,
+  isBronzeEyeballMeshName,
+  isHairMeshName,
   isSkinBronze,
   isSkinBronzeVisible,
   toSkinOpacity,
@@ -86,6 +95,7 @@ interface AnatomyViewportProps {
   readonly subLayerOpacities: Readonly<Record<AnatomySubLayerId, number>>;
   readonly colorMode: ColorMode;
   readonly activeSequence: ActiveSequenceFilter | null;
+  readonly muscleIsolate?: MuscleIsolateState | null;
   readonly retryTokens: Readonly<Record<AnatomyLayerId, number>>;
   readonly hiddenMeshNames: readonly string[];
   readonly pins: readonly AnatomyPin[];
@@ -762,6 +772,8 @@ function prepareLoadedLayerMeshes(
   const weldedGeometries = new Map<THREE.BufferGeometry, THREE.BufferGeometry>();
   const untranslatedSamples: string[] = [];
   const subLayerCounts: Partial<Record<AnatomySubLayerId, number>> = {};
+  const matchedEyeballs: string[] = [];
+  const matchedHair: string[] = [];
 
   root.traverse((node) => {
     if (!(node instanceof THREE.Mesh)) {
@@ -829,9 +841,22 @@ function prepareLoadedLayerMeshes(
       disposeMaterial(oldMaterial);
     }
 
+    const isEyeballMesh = isBronzeEyeballMeshName(layerId, meshName);
+    const isHairMesh = isHairMeshName(meshName);
+    if (isEyeballMesh) {
+      matchedEyeballs.push(meshName);
+    }
+    if (isHairMesh) {
+      matchedHair.push(meshName);
+    }
+
     node.renderOrder = style.renderOrder;
     node.userData.anatomyLayerId = layerId;
     node.userData.subLayerId = subLayerId;
+    node.userData.isEyeballMesh = isEyeballMesh;
+    node.userData.isHairMesh = isHairMesh;
+    node.userData.isBronzeEyeballActive = false;
+    node.userData.isIsolateTarget = false;
     node.userData.baseOpacityFactor = style.baseOpacityFactor;
     node.userData.baseEmissiveHex = style.emissiveHex;
     node.userData.baseEmissiveIntensity = style.emissiveIntensity;
@@ -871,8 +896,15 @@ function prepareLoadedLayerMeshes(
       `[AnatomyViewport] 載入完成 layer=${layerId} meshes=${totalMeshes} 原名還原=${restoredNames}/${totalMeshes} ` +
         `子層分佈=${JSON.stringify(subLayerCounts)} 中譯覆蓋=${translatedMeshes}/${totalMeshes} (${pct}%) ` +
         `頂點焊接=${weldedGeometries.size}件 (${vertsBeforeWeld.toLocaleString()}->${vertsAfterWeld.toLocaleString()}, -${weldReductionPct}%, ${weldMs}ms)` +
+        (matchedEyeballs.length > 0 ? ` 眼球=${JSON.stringify(matchedEyeballs)}` : '') +
+        (matchedHair.length > 0 ? ` 已隱藏頭髮=${JSON.stringify(matchedHair)}` : '') +
         (untranslatedSamples.length > 0 ? ` 未譯樣本=${JSON.stringify(untranslatedSamples)}` : ''),
     );
+    if (layerId === AnatomyLayerId.BRAIN_SENSE && matchedEyeballs.length === 0) {
+      console.warn(
+        '[AnatomyViewport] 警告：brain_sense 圖層未比對到任何眼球網格，請確認 .glb 實際命名契約。',
+      );
+    }
     if (weldedGeometries.size > 0 && vertsBeforeWeld > 0 && vertsAfterWeld >= vertsBeforeWeld) {
       console.warn(
         `[AnatomyViewport] 警告：layer=${layerId} 頂點焊接未減少任何頂點（${vertsBeforeWeld}->${vertsAfterWeld}），請檢查 glTF 屬性或焊接容差。`,
@@ -899,7 +931,7 @@ const SEQUENCE_GHOST_OPACITY = 0.12;
 
 const SEQUENCE_PATH_TUBE_RADIUS = 0.0024;
 const SEQUENCE_NODE_SURFACE_OFFSET = 0.0038;
-const SEQUENCE_PATH_SURFACE_OFFSET = 0.0046;
+const SEQUENCE_PATH_SURFACE_OFFSET = 0.0055;
 const SEQUENCE_SAMPLE_STEP_M = 0.025;
 
 function isSequenceControlledLayer(layerId: AnatomyLayerId | undefined): boolean {
@@ -958,15 +990,64 @@ function recolorLayerMeshes(
   });
 }
 
+interface BronzeEyeballBackup {
+  readonly colorHex: number;
+  readonly roughness: number;
+  readonly metalness: number;
+  readonly envMap: THREE.Texture | null;
+  readonly envMapIntensity: number;
+  readonly transparent: boolean;
+  readonly opacity: number;
+  readonly depthWrite: boolean;
+  readonly side: THREE.Side;
+}
+
+interface SubLayerAppearanceContext {
+  readonly parentLayerVisibility: Readonly<Record<AnatomyLayerId, boolean>>;
+  readonly subLayerVisibility: Readonly<Record<AnatomySubLayerId, boolean>>;
+  readonly subLayerOpacities: Readonly<Record<AnatomySubLayerId, number>>;
+  readonly hiddenMeshSet: ReadonlySet<string>;
+  readonly activeSequence: ActiveSequenceFilter | null;
+  readonly muscleIsolate: MuscleIsolateState | null;
+  readonly skinEnvTexture: THREE.Texture | null;
+}
+
+function shouldSnapSequenceAnchorsToSkin(
+  parentLayerVisibility: Readonly<Record<AnatomyLayerId, boolean>>,
+  subLayerVisibility: Readonly<Record<AnatomySubLayerId, boolean>>,
+  subLayerOpacities: Readonly<Record<AnatomySubLayerId, number>>,
+  muscleIsolate: MuscleIsolateState | null,
+): boolean {
+  if (muscleIsolate !== null) {
+    return false;
+  }
+  return (
+    isSkinBronzeVisible(parentLayerVisibility, subLayerVisibility, subLayerOpacities) ||
+    (parentLayerVisibility[AnatomyLayerId.SKIN] &&
+      subLayerVisibility[AnatomySubLayerId.SKIN] &&
+      subLayerOpacities[AnatomySubLayerId.SKIN] >= SKIN_FULL_SLIDER_VALUE)
+  );
+}
+
 function syncSubLayerAppearance(
   layerId: AnatomyLayerId,
   root: THREE.Object3D,
-  subLayerVisibility: Readonly<Record<AnatomySubLayerId, boolean>>,
-  subLayerOpacities: Readonly<Record<AnatomySubLayerId, number>>,
-  hiddenMeshSet: ReadonlySet<string>,
-  activeSequence: ActiveSequenceFilter | null,
+  ctx: SubLayerAppearanceContext,
 ): void {
-  const controlledBySequence = activeSequence !== null && isSequenceControlledLayer(layerId);
+  const {
+    parentLayerVisibility,
+    subLayerVisibility,
+    subLayerOpacities,
+    hiddenMeshSet,
+    activeSequence,
+    muscleIsolate,
+    skinEnvTexture,
+  } = ctx;
+  const isBronzeActive =
+    muscleIsolate === null &&
+    isSkinBronzeVisible(parentLayerVisibility, subLayerVisibility, subLayerOpacities);
+  const controlledBySequence =
+    muscleIsolate === null && activeSequence !== null && isSequenceControlledLayer(layerId);
 
   root.traverse((node) => {
     if (!(node instanceof THREE.Mesh)) {
@@ -977,11 +1058,150 @@ function syncSubLayerAppearance(
       return;
     }
 
+    const edgeLines = node.userData.edgeLines as THREE.LineSegments | undefined;
+
+    // 頭髮網格一律強制隱藏並保持光頭外觀（同時不參與 Raycast）
+    if (node.userData.isHairMesh === true) {
+      node.visible = false;
+      node.userData.isIsolateTarget = false;
+      node.userData.isBronzeEyeballActive = false;
+      if (edgeLines !== undefined && edgeLines.material instanceof THREE.LineBasicMaterial) {
+        edgeLines.material.opacity = 0;
+      }
+      return;
+    }
+
     const isHidden = hiddenMeshSet.has(node.name);
+
+    // 銅人金屬雙眼：進入銅人狀態備份並覆寫 PBR，離開或獨顯時無損還原
+    if (
+      layerId === AnatomyLayerId.BRAIN_SENSE &&
+      node.userData.isEyeballMesh === true &&
+      node.material instanceof THREE.MeshStandardMaterial
+    ) {
+      const existingBackup = node.userData.bronzeEyeballBackup as BronzeEyeballBackup | undefined;
+      if (isBronzeActive) {
+        if (existingBackup === undefined) {
+          const backup: BronzeEyeballBackup = {
+            colorHex: node.material.color.getHex(),
+            roughness: node.material.roughness,
+            metalness: node.material.metalness,
+            envMap: node.material.envMap,
+            envMapIntensity: node.material.envMapIntensity,
+            transparent: node.material.transparent,
+            opacity: node.material.opacity,
+            depthWrite: node.material.depthWrite,
+            side: node.material.side,
+          };
+          node.userData.bronzeEyeballBackup = backup;
+        }
+        const envChanged = node.material.envMap !== skinEnvTexture;
+        const transparencyChanged = node.material.transparent !== false;
+        node.material.color.setHex(SKIN_BRONZE_LOOK.colorHex);
+        node.material.roughness = SKIN_BRONZE_LOOK.roughness;
+        node.material.metalness = SKIN_BRONZE_LOOK.metalness;
+        node.material.envMap = skinEnvTexture;
+        node.material.envMapIntensity = 1;
+        node.material.transparent = false;
+        node.material.opacity = 1.0;
+        node.material.depthWrite = true;
+        node.material.side = THREE.DoubleSide;
+        if (envChanged || transparencyChanged) {
+          node.material.needsUpdate = true;
+        }
+        node.visible = !isHidden;
+        node.userData.isBronzeEyeballActive = true;
+        node.userData.isIsolateTarget = false;
+        node.userData.isSequenceMember = false;
+        return;
+      }
+
+      if (existingBackup !== undefined) {
+        const envChanged = node.material.envMap !== existingBackup.envMap;
+        const transparencyChanged = node.material.transparent !== existingBackup.transparent;
+        node.material.color.setHex(existingBackup.colorHex);
+        node.material.roughness = existingBackup.roughness;
+        node.material.metalness = existingBackup.metalness;
+        node.material.envMap = existingBackup.envMap;
+        node.material.envMapIntensity = existingBackup.envMapIntensity;
+        node.material.transparent = existingBackup.transparent;
+        node.material.opacity = existingBackup.opacity;
+        node.material.depthWrite = existingBackup.depthWrite;
+        node.material.side = existingBackup.side;
+        if (envChanged || transparencyChanged) {
+          node.material.needsUpdate = true;
+        }
+        delete node.userData.bronzeEyeballBackup;
+        node.userData.isBronzeEyeballActive = false;
+      }
+    }
+
     let visible = false;
     let effectiveOpacity = 0;
 
-    if (controlledBySequence && activeSequence !== null) {
+    if (muscleIsolate !== null) {
+      node.userData.isSequenceMember = false;
+      if (layerId === AnatomyLayerId.SKIN) {
+        node.userData.isIsolateTarget = false;
+        visible = false;
+        effectiveOpacity = 0;
+      } else if (layerId === AnatomyLayerId.MUSCLES) {
+        const isTarget = matchesMuscleIsolateTarget(
+          node.name || '',
+          muscleIsolate.targetMeshName,
+          muscleIsolate.includeContralateral,
+        );
+        node.userData.isIsolateTarget = isTarget;
+        if (isTarget) {
+          visible = true;
+          effectiveOpacity = 1.0;
+        } else if (
+          subLayerId === AnatomySubLayerId.BURSA_SHEATH ||
+          subLayerId === AnatomySubLayerId.FASCIA_RETINACULUM
+        ) {
+          visible = false;
+          effectiveOpacity = 0;
+        } else if (muscleIsolate.othersMode === IsolateOthersMode.DIM) {
+          visible = !isHidden;
+          effectiveOpacity = Math.max(
+            ISOLATE_MIN_OPACITY,
+            Math.min(ISOLATE_MAX_OPACITY, muscleIsolate.othersOpacity),
+          );
+        } else {
+          visible = false;
+          effectiveOpacity = 0;
+        }
+      } else if (layerId === AnatomyLayerId.SKELETON) {
+        node.userData.isIsolateTarget = false;
+        if (muscleIsolate.keepSkeleton) {
+          visible = !isHidden;
+          effectiveOpacity = 1.0;
+        } else {
+          visible = false;
+          effectiveOpacity = 0;
+        }
+      } else if (
+        subLayerId === AnatomySubLayerId.FASCIA_INVESTING ||
+        subLayerId === AnatomySubLayerId.FASCIA_RETINACULUM ||
+        subLayerId === AnatomySubLayerId.BURSA_SHEATH
+      ) {
+        node.userData.isIsolateTarget = false;
+        visible = false;
+        effectiveOpacity = 0;
+      } else {
+        node.userData.isIsolateTarget = false;
+        const isSubVisible = subLayerVisibility[subLayerId];
+        const sliderValue = subLayerOpacities[subLayerId];
+        const subOpacity = Math.max(0, Math.min(1, sliderValue));
+        const baseFactor =
+          typeof node.userData.baseOpacityFactor === 'number'
+            ? node.userData.baseOpacityFactor
+            : 1.0;
+        effectiveOpacity = isSubVisible ? subOpacity * baseFactor : 0;
+        visible = isSubVisible && !isHidden && effectiveOpacity > 0.01;
+      }
+    } else if (controlledBySequence && activeSequence !== null) {
+      node.userData.isIsolateTarget = false;
       const isMember = isMeshInActiveSequence(node.name || '', activeSequence);
       node.userData.isSequenceMember = isMember;
 
@@ -1000,6 +1220,7 @@ function syncSubLayerAppearance(
         effectiveOpacity = 0;
       }
     } else {
+      node.userData.isIsolateTarget = false;
       node.userData.isSequenceMember = false;
       const isSubVisible = subLayerVisibility[subLayerId];
       const sliderValue = subLayerOpacities[subLayerId];
@@ -1016,7 +1237,6 @@ function syncSubLayerAppearance(
     }
 
     node.visible = visible;
-    const edgeLines = node.userData.edgeLines as THREE.LineSegments | undefined;
     if (edgeLines !== undefined && edgeLines.material instanceof THREE.LineBasicMaterial) {
       edgeLines.material.opacity = effectiveOpacity;
     }
@@ -1052,16 +1272,40 @@ function isMeshRaycastable(
   subLayerVisibility: Readonly<Record<AnatomySubLayerId, boolean>>,
   subLayerOpacities: Readonly<Record<AnatomySubLayerId, number>>,
   activeSequence: ActiveSequenceFilter | null,
+  muscleIsolate: MuscleIsolateState | null,
 ): boolean {
-  if (!mesh.visible) {
+  if (!mesh.visible || mesh.userData.isHairMesh === true) {
     return false;
   }
   const layerId = mesh.userData.anatomyLayerId as AnatomyLayerId | undefined;
+  const subLayerId = mesh.userData.subLayerId as AnatomySubLayerId | undefined;
+  if (subLayerId === undefined) {
+    return false;
+  }
+  if (muscleIsolate !== null) {
+    if (
+      layerId === AnatomyLayerId.SKIN ||
+      subLayerId === AnatomySubLayerId.FASCIA_INVESTING ||
+      subLayerId === AnatomySubLayerId.FASCIA_RETINACULUM ||
+      subLayerId === AnatomySubLayerId.BURSA_SHEATH
+    ) {
+      return false;
+    }
+    if (layerId === AnatomyLayerId.MUSCLES) {
+      return mesh.userData.isIsolateTarget === true;
+    }
+    if (layerId === AnatomyLayerId.SKELETON) {
+      return muscleIsolate.keepSkeleton;
+    }
+    return (
+      subLayerVisibility[subLayerId] &&
+      subLayerOpacities[subLayerId] >= DEEP_LAYER_RAYCAST_OPACITY_THRESHOLD
+    );
+  }
   if (activeSequence !== null && isSequenceControlledLayer(layerId)) {
     return mesh.userData.isSequenceMember === true;
   }
-  const subLayerId = mesh.userData.subLayerId as AnatomySubLayerId | undefined;
-  if (subLayerId === undefined || !subLayerVisibility[subLayerId]) {
+  if (!subLayerVisibility[subLayerId]) {
     return false;
   }
   const opacity = subLayerOpacities[subLayerId];
@@ -1129,10 +1373,12 @@ function rebuildReferredOverlayGroup(
   subLayerVisibility: Readonly<Record<AnatomySubLayerId, boolean>>,
   subLayerOpacities: Readonly<Record<AnatomySubLayerId, number>>,
   shaderMaterial: THREE.ShaderMaterial,
+  muscleIsolate: MuscleIsolateState | null,
 ): void {
   clearReferredOverlayGroup(overlayGroup);
 
   const skinVisible =
+    muscleIsolate === null &&
     parentLayerVisibility[AnatomyLayerId.SKIN] &&
     subLayerVisibility[AnatomySubLayerId.SKIN] &&
     subLayerOpacities[AnatomySubLayerId.SKIN] > 0.01;
@@ -1161,7 +1407,7 @@ function rebuildReferredOverlayGroup(
   for (const group of sourceGroups) {
     group.updateMatrixWorld(true);
     group.traverse((node) => {
-      if (!(node instanceof THREE.Mesh)) {
+      if (!(node instanceof THREE.Mesh) || node.userData.isHairMesh === true) {
         return;
       }
       if (!skinVisible) {
@@ -1330,6 +1576,7 @@ function rebuildSequencePathGroup(
   loadedLayersMap: ReadonlyMap<AnatomyLayerId, THREE.Group>,
   activeSequence: ActiveSequenceFilter | null,
   pins: readonly AnatomyPin[],
+  snapAnchorsToSkin = false,
 ): void {
   clearSequencePathGroup(pathGroup);
   if (activeSequence === null || !activeSequence.showPath) {
@@ -1450,12 +1697,36 @@ function rebuildSequencePathGroup(
         } else {
           pinNormal.normalize();
         }
+        const anchorPos = new THREE.Vector3(
+          ccPin.position[0],
+          ccPin.position[1],
+          ccPin.position[2],
+        );
+        let snapped = false;
+        if (snapAnchorsToSkin && skinMeshes.length > 0) {
+          const rayOrigin = anchorPos.clone().addScaledVector(pinNormal, 0.22);
+          const inwardDir = pinNormal.clone().negate();
+          raycaster.set(rayOrigin, inwardDir);
+          raycaster.near = 0.01;
+          raycaster.far = 0.34;
+          const hits = raycaster.intersectObjects(skinMeshes, false);
+          for (const hit of hits) {
+            const along = hit.point.clone().sub(anchorPos).dot(pinNormal);
+            if (along >= -0.02 && along <= 0.16) {
+              const hitNormal = extractHitWorldNormal(hit, pinNormal);
+              anchorPos
+                .copy(hit.point)
+                .addScaledVector(hitNormal, SEQUENCE_PATH_SURFACE_OFFSET);
+              snapped = true;
+              break;
+            }
+          }
+        }
+        if (!snapped) {
+          anchorPos.addScaledVector(pinNormal, SEQUENCE_NODE_SURFACE_OFFSET);
+        }
         anchors.push({
-          point: new THREE.Vector3(
-            ccPin.position[0],
-            ccPin.position[1],
-            ccPin.position[2],
-          ).addScaledVector(pinNormal, SEQUENCE_NODE_SURFACE_OFFSET),
+          point: anchorPos,
           normal: pinNormal,
         });
       }
@@ -1484,6 +1755,9 @@ function rebuildSequencePathGroup(
           transparent: true,
           opacity: 0.94,
           toneMapped: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -4,
+          polygonOffsetUnits: -4,
         });
         const tube = new THREE.Mesh(tubeGeo, tubeMat);
         tube.renderOrder = 900;
@@ -1556,6 +1830,7 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
   subLayerOpacities,
   colorMode,
   activeSequence,
+  muscleIsolate = null,
   retryTokens,
   hiddenMeshNames,
   pins,
@@ -1616,6 +1891,7 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
   const subLayerOpacitiesRef = useRef(subLayerOpacities);
   const colorModeRef = useRef(colorMode);
   const activeSequenceRef = useRef(activeSequence);
+  const muscleIsolateRef = useRef(muscleIsolate);
   const hiddenMeshNamesRef = useRef(hiddenMeshNames);
   const pinsRef = useRef(pins);
   const toolModeRef = useRef(toolMode);
@@ -1643,6 +1919,7 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
   subLayerOpacitiesRef.current = subLayerOpacities;
   colorModeRef.current = colorMode;
   activeSequenceRef.current = activeSequence;
+  muscleIsolateRef.current = muscleIsolate;
   hiddenMeshNamesRef.current = hiddenMeshNames;
   pinsRef.current = pins;
   toolModeRef.current = toolMode;
@@ -1670,7 +1947,16 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
     if (group === null) {
       return;
     }
-    const computed = rebuildCunRulerGroup(group, loadedLayersRef.current, cunRulerRef.current);
+    const overlayAboveSkin =
+      muscleIsolateRef.current === null &&
+      isSkinBronzeVisible(
+        parentLayerVisibilityRef.current,
+        subLayerVisibilityRef.current,
+        subLayerOpacitiesRef.current,
+      );
+    const computed = rebuildCunRulerGroup(group, loadedLayersRef.current, cunRulerRef.current, {
+      overlayAboveSkin,
+    });
     const key =
       computed === null
         ? ''
@@ -1955,6 +2241,7 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
             subLayerVisibilityRef.current,
             subLayerOpacitiesRef.current,
             activeSequenceRef.current,
+            muscleIsolateRef.current,
           )
         ) {
           return hit;
@@ -2002,7 +2289,28 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
     const occlusionDir = new THREE.Vector3();
 
     // 檢查標記點是否被不透明組織（depthWrite=true）遮蔽，避免從背面誤點到前側不可見點位
-    const isPointOccludedByOpaqueMesh = (worldPoint: THREE.Vector3): boolean => {
+    const isPointOccludedByOpaqueMesh = (
+      worldPoint: THREE.Vector3,
+      worldNormal: THREE.Vector3 | null,
+    ): boolean => {
+      const isIsolate = muscleIsolateRef.current !== null;
+      const isBronzeOverlay =
+        !isIsolate &&
+        isSkinBronzeVisible(
+          parentLayerVisibilityRef.current,
+          subLayerVisibilityRef.current,
+          subLayerOpacitiesRef.current,
+        );
+
+      // 銅人狀態下點位採 depthTest: false + FrontSide 置頂繪製，忽略銅人表皮／遮羞布／眼球遮蔽，改以朝向鏡頭判定
+      if (isBronzeOverlay) {
+        if (worldNormal === null) {
+          return false;
+        }
+        occlusionDir.subVectors(camera.position, worldPoint);
+        return worldNormal.dot(occlusionDir) <= 0;
+      }
+
       occlusionDir.subVectors(worldPoint, camera.position);
       const distToPin = occlusionDir.length();
       if (distToPin <= PIN_OCCLUSION_MARGIN_M + 0.01) {
@@ -2016,9 +2324,28 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
       const targets = collectVisibleParentGroups();
       const hits = occlusionRaycaster.intersectObjects(targets, true);
       for (const hit of hits) {
+        if (!(hit.object instanceof THREE.Mesh) || !hit.object.visible) {
+          continue;
+        }
         if (
-          hit.object instanceof THREE.Mesh &&
-          hit.object.visible &&
+          hit.object.userData.isHairMesh === true ||
+          hit.object.userData.isBronzeEyeballActive === true
+        ) {
+          continue;
+        }
+        if (
+          isIsolate &&
+          !isMeshRaycastable(
+            hit.object,
+            subLayerVisibilityRef.current,
+            subLayerOpacitiesRef.current,
+            activeSequenceRef.current,
+            muscleIsolateRef.current,
+          )
+        ) {
+          continue;
+        }
+        if (
           hit.object.material instanceof THREE.MeshStandardMaterial &&
           hit.object.material.depthWrite
         ) {
@@ -2059,7 +2386,16 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
         const sx = ((projected.x + 1) * 0.5) * rect.width;
         const sy = ((-projected.y + 1) * 0.5) * rect.height;
         const distPx = Math.hypot(sx - localX, sy - localY);
-        if (distPx <= radiusPx && !isPointOccludedByOpaqueMesh(child.position)) {
+        const pinNormal = new THREE.Vector3(0, 0, 1);
+        if (matchedPin.normal !== null) {
+          pinNormal.set(matchedPin.normal[0], matchedPin.normal[1], matchedPin.normal[2]);
+          if (pinNormal.lengthSq() >= 1e-6) {
+            pinNormal.normalize();
+          } else {
+            pinNormal.set(0, 0, 1);
+          }
+        }
+        if (distPx <= radiusPx && !isPointOccludedByOpaqueMesh(child.position, pinNormal)) {
           matches.push({ pin: matchedPin, distPx, depth: projected.z });
         }
       }
@@ -2856,11 +3192,13 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
           if (config.id === AnatomyLayerId.SKIN && skinEnvRef.current !== null) {
             attachSkinEnvMap(layerGroup, skinEnvRef.current.texture);
             const loincloth = createLoincloth(layerGroup, skinEnvRef.current.texture);
-            loincloth.visible = isSkinBronzeVisible(
-              parentLayerVisibilityRef.current,
-              subLayerVisibilityRef.current,
-              subLayerOpacitiesRef.current,
-            );
+            loincloth.visible =
+              muscleIsolateRef.current === null &&
+              isSkinBronzeVisible(
+                parentLayerVisibilityRef.current,
+                subLayerVisibilityRef.current,
+                subLayerOpacitiesRef.current,
+              );
             modelRootRef.current.add(loincloth);
             loinclothRef.current = loincloth;
           }
@@ -2872,14 +3210,15 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
               activeSequenceRef.current,
             );
           }
-          syncSubLayerAppearance(
-            config.id,
-            layerGroup,
-            subLayerVisibilityRef.current,
-            subLayerOpacitiesRef.current,
-            new Set(hiddenMeshNamesRef.current),
-            activeSequenceRef.current,
-          );
+          syncSubLayerAppearance(config.id, layerGroup, {
+            parentLayerVisibility: parentLayerVisibilityRef.current,
+            subLayerVisibility: subLayerVisibilityRef.current,
+            subLayerOpacities: subLayerOpacitiesRef.current,
+            hiddenMeshSet: new Set(hiddenMeshNamesRef.current),
+            activeSequence: activeSequenceRef.current,
+            muscleIsolate: muscleIsolateRef.current,
+            skinEnvTexture: skinEnvRef.current?.texture ?? null,
+          });
           layerGroup.visible = parentLayerVisibilityRef.current[config.id];
 
           loadedLayersRef.current.set(config.id, layerGroup);
@@ -2904,6 +3243,7 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
                 subLayerVisibilityRef.current,
                 subLayerOpacitiesRef.current,
                 referredShaderMatRef.current,
+                muscleIsolateRef.current,
               );
               updateReferredPainUniforms(
                 referredShaderMatRef.current,
@@ -2944,6 +3284,12 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
               loadedLayersRef.current,
               activeSequenceRef.current,
               pinsRef.current,
+              shouldSnapSequenceAnchorsToSkin(
+                parentLayerVisibilityRef.current,
+                subLayerVisibilityRef.current,
+                subLayerOpacitiesRef.current,
+                muscleIsolateRef.current,
+              ),
             );
           }
 
@@ -2983,17 +3329,18 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
 
   // 4. 切換著色模式或 Stecco 序列：就地更新顏色、幽靈化與 3D 序列導引線
   useEffect(() => {
-    const hiddenSet = new Set(hiddenMeshNamesRef.current);
+    const ctx: SubLayerAppearanceContext = {
+      parentLayerVisibility: parentLayerVisibilityRef.current,
+      subLayerVisibility: subLayerVisibilityRef.current,
+      subLayerOpacities: subLayerOpacitiesRef.current,
+      hiddenMeshSet: new Set(hiddenMeshNamesRef.current),
+      activeSequence,
+      muscleIsolate: muscleIsolateRef.current,
+      skinEnvTexture: skinEnvRef.current?.texture ?? null,
+    };
     for (const [layerId, group] of loadedLayersRef.current.entries()) {
       recolorLayerMeshes(layerId, group, colorMode, activeSequence);
-      syncSubLayerAppearance(
-        layerId,
-        group,
-        subLayerVisibilityRef.current,
-        subLayerOpacitiesRef.current,
-        hiddenSet,
-        activeSequence,
-      );
+      syncSubLayerAppearance(layerId, group, ctx);
     }
     if (sequencePathGroupRef.current !== null) {
       rebuildSequencePathGroup(
@@ -3001,6 +3348,12 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
         loadedLayersRef.current,
         activeSequence,
         pinsRef.current,
+        shouldSnapSequenceAnchorsToSkin(
+          parentLayerVisibilityRef.current,
+          subLayerVisibilityRef.current,
+          subLayerOpacitiesRef.current,
+          muscleIsolateRef.current,
+        ),
       );
     }
     if (hoveredMeshRef.current !== null && hoveredMeshRef.current !== selectedMeshRef.current) {
@@ -3012,18 +3365,19 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
     requestRenderRef.current();
   }, [colorMode, activeSequence]);
 
-  // 5. 同步細分圖層的可見性、透明度與單部位暫時隱藏
+  // 5. 同步細分圖層的可見性、透明度、單部位暫時隱藏、銅人雙眼與肌肉獨顯模式
   useEffect(() => {
-    const hiddenSet = new Set(hiddenMeshNames);
+    const ctx: SubLayerAppearanceContext = {
+      parentLayerVisibility,
+      subLayerVisibility,
+      subLayerOpacities,
+      hiddenMeshSet: new Set(hiddenMeshNames),
+      activeSequence: activeSequenceRef.current,
+      muscleIsolate,
+      skinEnvTexture: skinEnvRef.current?.texture ?? null,
+    };
     for (const [layerId, group] of loadedLayersRef.current.entries()) {
-      syncSubLayerAppearance(
-        layerId,
-        group,
-        subLayerVisibility,
-        subLayerOpacities,
-        hiddenSet,
-        activeSequenceRef.current,
-      );
+      syncSubLayerAppearance(layerId, group, ctx);
     }
     if (sequencePathGroupRef.current !== null && activeSequenceRef.current !== null) {
       rebuildSequencePathGroup(
@@ -3031,22 +3385,26 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
         loadedLayersRef.current,
         activeSequenceRef.current,
         pinsRef.current,
+        shouldSnapSequenceAnchorsToSkin(
+          parentLayerVisibility,
+          subLayerVisibility,
+          subLayerOpacities,
+          muscleIsolate,
+        ),
       );
     }
     requestRenderRef.current();
-  }, [subLayerVisibility, subLayerOpacities, hiddenMeshNames]);
+  }, [parentLayerVisibility, subLayerVisibility, subLayerOpacities, hiddenMeshNames, muscleIsolate]);
 
   useEffect(() => {
     if (loinclothRef.current === null) {
       return;
     }
-    loinclothRef.current.visible = isSkinBronzeVisible(
-      parentLayerVisibility,
-      subLayerVisibility,
-      subLayerOpacities,
-    );
+    loinclothRef.current.visible =
+      muscleIsolate === null &&
+      isSkinBronzeVisible(parentLayerVisibility, subLayerVisibility, subLayerOpacities);
     requestRenderRef.current();
-  }, [parentLayerVisibility, subLayerVisibility, subLayerOpacities]);
+  }, [parentLayerVisibility, subLayerVisibility, subLayerOpacities, muscleIsolate]);
 
   // 5b. CC 點位新增／移動／刪除時，依已標註點位重建序列導引線
   useEffect(() => {
@@ -3056,6 +3414,12 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
         loadedLayersRef.current,
         activeSequenceRef.current,
         pins,
+        shouldSnapSequenceAnchorsToSkin(
+          parentLayerVisibilityRef.current,
+          subLayerVisibilityRef.current,
+          subLayerOpacitiesRef.current,
+          muscleIsolateRef.current,
+        ),
       );
       requestRenderRef.current();
     }
@@ -3131,6 +3495,11 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
     if (pinGroup === null || markerRes === null) {
       return;
     }
+
+    const isBronzeOverlay =
+      muscleIsolate === null &&
+      isSkinBronzeVisible(parentLayerVisibility, subLayerVisibility, subLayerOpacities);
+    syncPinMarkerMaterialMode(markerRes, isBronzeOverlay);
 
     pinGroup.clear();
 
@@ -3229,6 +3598,10 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
     selectedPinId,
     selectedMeshName,
     activeSequence,
+    parentLayerVisibility,
+    subLayerVisibility,
+    subLayerOpacities,
+    muscleIsolate,
   ]);
 
   // 10. 同步激痛點體表輪廓轉移痛 Shader 熱圖
@@ -3249,6 +3622,7 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
         subLayerVisibility,
         subLayerOpacities,
         shaderMat,
+        muscleIsolate,
       );
       updateReferredPainUniforms(shaderMat, activeReferredZones);
     } else {
@@ -3264,13 +3638,14 @@ export const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
     subLayerOpacities,
     hiddenMeshNames,
     activeSequence,
+    muscleIsolate,
   ]);
 
   // 11. 同步兩點貼面骨度分寸輔助測量尺
   useEffect(() => {
     syncCunRuler();
     requestRenderRef.current();
-  }, [cunRuler, subLayerVisibility, hiddenMeshNames]);
+  }, [cunRuler, parentLayerVisibility, subLayerVisibility, subLayerOpacities, hiddenMeshNames, muscleIsolate]);
 
   return (
     <div

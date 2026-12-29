@@ -1,10 +1,46 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { AnatomyLayerId, AnatomySubLayerId } from './anatomyTypes';
+import {
+  AnatomyLayerId,
+  AnatomySubLayerId,
+  SKIN_BRONZE_SLIDER_VALUE,
+  SKIN_FULL_SLIDER_VALUE,
+} from './anatomyTypes';
 
+export { SKIN_BRONZE_SLIDER_VALUE, SKIN_FULL_SLIDER_VALUE };
 export const SKIN_BRONZE_LOOK = { colorHex: 0xb8863b, roughness: 0.34, metalness: 1.0 } as const;
-const SKIN_FULL_SLIDER_VALUE = 0.95;
-const SKIN_BRONZE_SLIDER_VALUE = 0.975;
+
+const EYEBALL_INCLUDE_PATTERN =
+  /\b(eyeball|eyeballs|cornea|lens|iris|retina|sclera|vitreous|pupil|choroid|ciliary|aqueous|bulbus oculi|anterior chamber|posterior chamber|optic disc|eye|eyes)\b/i;
+const EYEBALL_EXCLUDE_PATTERN =
+  /\b(nerve|ganglion|tract|artery|vein|muscle|orbicularis|rectus|oblique|levator|eyelid|eyelids|palpebr\w*|lacrimal|auditory|tympanic|cochlea|vestibule|semicircular|malleus|incus|stapes|tongue|olfactory|eye socket)\b/i;
+const HAIR_MESH_PATTERN =
+  /\b(hair|hairs|scalp hair|eyebrow|eyebrows|eyelash|eyelashes|beard|mustache|moustache|wig|braid|ponytail)\b/i;
+
+export function isBronzeEyeballMeshName(
+  layerId: AnatomyLayerId | undefined,
+  meshName: string,
+): boolean {
+  if (layerId !== AnatomyLayerId.BRAIN_SENSE) {
+    return false;
+  }
+  const text = meshName.trim();
+  if (text.length === 0) {
+    return false;
+  }
+  if (EYEBALL_EXCLUDE_PATTERN.test(text)) {
+    return false;
+  }
+  return EYEBALL_INCLUDE_PATTERN.test(text);
+}
+
+export function isHairMeshName(meshName: string): boolean {
+  const text = meshName.trim();
+  if (text.length === 0) {
+    return false;
+  }
+  return HAIR_MESH_PATTERN.test(text);
+}
 
 const CLOTH_COLOR_HEX = 0xb3202a;
 // CONTRACT: skin_merged.glb 單位為公尺、Y 朝上、正面朝 +Z，下列高度依此模型實測。來源: skin_merged.glb（bbox）；守護: 無（此契約缺少守護）

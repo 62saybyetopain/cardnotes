@@ -170,8 +170,8 @@ export function createPinMarkerResources(): PinMarkerResources {
     depthWrite: false,
     toneMapped: false,
     polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
   });
 
   return {
@@ -196,6 +196,30 @@ export function createPinMarkerResources(): PinMarkerResources {
   };
 }
 
+export function syncPinMarkerMaterialMode(
+  resources: PinMarkerResources,
+  isBronzeOverlay: boolean,
+): void {
+  const targetDepthTest = !isBronzeOverlay;
+  const targetSide = isBronzeOverlay ? THREE.FrontSide : THREE.DoubleSide;
+
+  for (const mat of resources.materials.values()) {
+    if (mat.depthTest !== targetDepthTest || mat.side !== targetSide) {
+      mat.depthTest = targetDepthTest;
+      mat.side = targetSide;
+      mat.needsUpdate = true;
+    }
+  }
+  if (
+    resources.haloMaterial.depthTest !== targetDepthTest ||
+    resources.haloMaterial.side !== targetSide
+  ) {
+    resources.haloMaterial.depthTest = targetDepthTest;
+    resources.haloMaterial.side = targetSide;
+    resources.haloMaterial.needsUpdate = true;
+  }
+}
+
 const MASK_DIM_X = 64;
 const MASK_DIM_Y = 128;
 const MASK_DIM_Z = 64;
@@ -210,7 +234,7 @@ const REFERRED_VERTEX_SHADER = `
   void main() {
     float normalLen = length(normal);
     vec3 safeNormal = normalLen > 0.0001 ? normal / normalLen : vec3(0.0);
-    vec3 displaced = position + safeNormal * 0.0008;
+    vec3 displaced = position + safeNormal * 0.0020;
     vec4 worldPos = modelMatrix * vec4(displaced, 1.0);
     vWorldPos = worldPos.xyz;
     vec3 wn = mat3(modelMatrix) * safeNormal;
@@ -338,8 +362,8 @@ export function createReferredPainShaderMaterial(): THREE.ShaderMaterial {
     side: THREE.DoubleSide,
     toneMapped: false,
     polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
   });
 
   material.userData.referredMaskData = maskData;

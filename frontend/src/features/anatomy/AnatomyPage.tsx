@@ -29,13 +29,18 @@ import {
   CunRulerUnitMode,
   DEEP_LAYER_RAYCAST_OPACITY_THRESHOLD,
   HoverTarget,
+  ISOLATE_DEFAULT_OPACITY,
+  ISOLATE_MAX_OPACITY,
+  ISOLATE_MIN_OPACITY,
   InteractionToolMode,
+  IsolateOthersMode,
   LayerLoadStatus,
   LayerRuntimeState,
   MAX_REFERRED_SPOTS,
   MUSCLE_FUNCTION_META,
   MeshDictionaryEntry,
   MuscleFunctionType,
+  MuscleIsolateState,
   NavigationMode,
   PEEL_STEPS,
   PIN_LAYER_META,
@@ -53,7 +58,13 @@ import {
   SequenceRegion,
   SequenceSide,
 } from './anatomyTypes';
-import { resolveMuscleFunction, splitSideSuffix, translateAnatomyName } from './anatomyCatalog';
+import {
+  getContralateralMeshName,
+  resolveMuscleFunction,
+  splitSideSuffix,
+  translateAnatomyName,
+} from './anatomyCatalog';
+import { isSkinBronzeVisible } from './anatomySkinAppearance';
 import {
   STECCO_SEQUENCES,
   findSequencesForMesh,
@@ -86,6 +97,14 @@ import {
 import { buildAnatomyMeshCardQuery, buildPinCardQuery } from './anatomyPinDetails';
 import { AnatomyViewport } from './AnatomyViewport';
 import { AnatomyCardDrawer } from './AnatomyCardDrawer';
+
+function isMuscleBellySubLayer(subLayerId: AnatomySubLayerId): boolean {
+  return (
+    subLayerId === AnatomySubLayerId.MUSCLE_SUPERFICIAL ||
+    subLayerId === AnatomySubLayerId.MUSCLE_MIDDLE ||
+    subLayerId === AnatomySubLayerId.MUSCLE_DEEP
+  );
+}
 
 export interface AnatomyPageProps {
   readonly pins?: readonly AnatomyPin[];
@@ -477,6 +496,7 @@ export const AnatomyPage: React.FC<AnatomyPageProps> = ({
   const [peelLevel, setPeelLevel] = useState<number | null>(DEFAULT_PEEL_LEVEL);
   const [colorMode, setColorMode] = useState<ColorMode>(ColorMode.ANATOMICAL);
   const [activeSequenceId, setActiveSequenceId] = useState<string | null>(null);
+  const [muscleIsolate, setMuscleIsolate] = useState<MuscleIsolateState | null>(null);
   const [sequenceSide, setSequenceSide] = useState<SequenceSide>(SequenceSide.RIGHT);
   const [sequenceRegion, setSequenceRegion] = useState<SequenceRegion>(SequenceRegion.ALL);
   const [sequenceNonMemberMode, setSequenceNonMemberMode] = useState<SequenceNonMemberMode>(
@@ -663,47 +683,93 @@ export const AnatomyPage: React.FC<AnatomyPageProps> = ({
     return EMPTY_REFERRED_ZONES;
   }, [resolvedSelection, selectedMuscleMeshName, pins]);
 
-  // 導引線與貼面骨度尺需要體表網格作為表面射線目標；皮膚是否「顯示」仍由子圖層可見度決定
-  const needsSkinForSequencePath = activeSequenceId !== null && showSequencePath;
-  const needsSkinForCunRuler =
-    cunRuler.enabled && cunRuler.projectionMode === CunRulerProjectionMode.SURFACE;
+  // 銅人開啟時需自動載入 brain_sense.glb 以顯示金屬雙眼（其餘感官器官仍維持隱藏）
+  const skinBronzeActive =
+    muscleIsolate === null &&
+    isSkinBronzeVisible(parentLayerVisibility, subLayerVisibility, subLayerOpacities);
 
-  // 啟用序列或貼面骨度尺時自動確保所需 .glb 已載入（同時相容 5 檔與 6 檔架構）
+  // 導引線與貼面骨度尺需要體表網格作為表面射線目標；皮膚是否「顯示」仍由子圖層可見度決定
+  const needsSkinForSequencePath =
+    activeSequenceId !== null && showSequencePath && muscleIsolate === null;
+  const needsSkinForCunRuler =
+    cunRuler.enabled &&
+    cunRuler.projectionMode === CunRulerProjectionMode.SURFACE &&
+    muscleIsolate === null;
+
+  // 啟用序列、銅人金屬雙眼、肌肉獨顯或貼面骨度尺時自動確保所需 .glb 已載入
   const effectiveParentLayerVisibility = useMemo<Record<AnatomyLayerId, boolean>>(() => {
+    const forceMuscles = activeSequenceId !== null || muscleIsolate !== null;
+    const forceLigaments = activeSequenceId !== null;
+    const forceSkeleton =
+      activeSequenceId !== null || (muscleIsolate !== null && muscleIsolate.keepSkeleton);
+    const forceSkin = needsSkinForSequencePath || needsSkinForCunRuler;
+    const hideSkin = muscleIsolate !== null;
+    const forceBrainSense = skinBronzeActive;
+
     if (
-      activeSequenceId === null &&
-      !needsSkinForSequencePath &&
-      !needsSkinForCunRuler
+      !forceMuscles &&
+      !forceLigaments &&
+      !forceSkeleton &&
+      !forceSkin &&
+      !hideSkin &&
+      !forceBrainSense
     ) {
       return parentLayerVisibility;
     }
     return {
       ...parentLayerVisibility,
-      ...(activeSequenceId !== null
-        ? {
-            [AnatomyLayerId.MUSCLES]: true,
-            [AnatomyLayerId.LIGAMENTS]: true,
-            [AnatomyLayerId.SKELETON]: true,
-          }
-        : {}),
-      ...(needsSkinForSequencePath || needsSkinForCunRuler
-        ? { [AnatomyLayerId.SKIN]: true }
-        : {}),
+      ...(forceMuscles ? { [AnatomyLayerId.MUSCLES]: true } : {}),
+      ...(forceLigaments ? { [AnatomyLayerId.LIGAMENTS]: true } : {}),
+      ...(forceSkeleton ? { [AnatomyLayerId.SKELETON]: true } : {}),
+      ...(forceSkin ? { [AnatomyLayerId.SKIN]: true } : {}),
+      ...(hideSkin ? { [AnatomyLayerId.SKIN]: false } : {}),
+      ...(forceBrainSense ? { [AnatomyLayerId.BRAIN_SENSE]: true } : {}),
     };
   }, [
     parentLayerVisibility,
     activeSequenceId,
+    muscleIsolate,
     needsSkinForSequencePath,
     needsSkinForCunRuler,
+    skinBronzeActive,
   ]);
 
   const handleSelectSequence = useCallback((seqId: string) => {
-    setActiveSequenceId((cur) => (cur === seqId ? null : seqId));
+    setActiveSequenceId((cur) => {
+      const next = cur === seqId ? null : seqId;
+      if (next !== null) {
+        setMuscleIsolate(null);
+      }
+      return next;
+    });
   }, []);
 
   const handleActivateSequenceFromDrawer = useCallback((seqId: string) => {
+    setMuscleIsolate(null);
     setActiveSequenceId(seqId);
   }, []);
+
+  const handleToggleIsolateMesh = useCallback(
+    (meshName: string) => {
+      if (muscleIsolate !== null && muscleIsolate.targetMeshName === meshName) {
+        setMuscleIsolate(null);
+        return;
+      }
+      setActiveSequenceId(null);
+      setMuscleIsolate((cur) =>
+        cur !== null
+          ? { ...cur, targetMeshName: meshName }
+          : {
+              targetMeshName: meshName,
+              othersMode: IsolateOthersMode.DIM,
+              othersOpacity: ISOLATE_DEFAULT_OPACITY,
+              keepSkeleton: true,
+              includeContralateral: false,
+            },
+      );
+    },
+    [muscleIsolate],
+  );
 
   const handleToggleSubLayer = useCallback((subLayerId: AnatomySubLayerId) => {
     setPeelLevel(null);
@@ -794,7 +860,20 @@ export const AnatomyPage: React.FC<AnatomyPageProps> = ({
     };
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
-        handleCancelToolMode();
+        if (isEditableTarget(event.target)) {
+          return;
+        }
+        if (
+          toolMode !== InteractionToolMode.INSPECT ||
+          placingPinId !== null ||
+          disambiguationMenu !== null
+        ) {
+          handleCancelToolMode();
+          return;
+        }
+        if (muscleIsolate !== null) {
+          setMuscleIsolate(null);
+        }
         return;
       }
       if (
@@ -834,12 +913,24 @@ export const AnatomyPage: React.FC<AnatomyPageProps> = ({
       document.removeEventListener('visibilitychange', onVisibilityChange);
       setSpacePanActive(false);
     };
-  }, [editorOpen, handleCancelToolMode]);
+  }, [editorOpen, handleCancelToolMode, toolMode, placingPinId, disambiguationMenu, muscleIsolate]);
 
   const handleSelectFromViewport = useCallback(
     (next: AnatomySelection | null) => {
       setDisambiguationMenu(null);
       setSelection(next);
+      if (
+        next !== null &&
+        next.kind === SelectionKind.MESH &&
+        next.layerId === AnatomyLayerId.MUSCLES &&
+        isMuscleBellySubLayer(next.subLayerId)
+      ) {
+        setMuscleIsolate((cur) =>
+          cur !== null && cur.targetMeshName !== next.meshName
+            ? { ...cur, targetMeshName: next.meshName }
+            : cur,
+        );
+      }
       if (next === null || next.kind !== SelectionKind.PIN) {
         setToolMode((cur) =>
           cur === InteractionToolMode.PAINT_REFERRED ? InteractionToolMode.INSPECT : cur,
@@ -1886,8 +1977,19 @@ export const AnatomyPage: React.FC<AnatomyPageProps> = ({
     [handleSelectFromViewport],
   );
 
+  const isCurrentMeshIsolated =
+    resolvedSelection !== null &&
+    resolvedSelection.kind === SelectionKind.MESH &&
+    muscleIsolate !== null &&
+    muscleIsolate.targetMeshName === resolvedSelection.meshName;
+
+  const isolateTargetZhName =
+    muscleIsolate !== null ? translateAnatomyName(muscleIsolate.targetMeshName).zhName : '';
+  const isolateHasContralateral =
+    muscleIsolate !== null && getContralateralMeshName(muscleIsolate.targetMeshName) !== null;
+
   const renderDetailPanel = (mode: AnatomyDetailDockMode) => (
-    <AnatomyCardDrawer cardSearchQuery={cardSearchQuery} cardSearchResults={cardSearchResults} cardSearching={cardSearching} cardSyncTick={cardSyncTick} cardsError={cardsError} cardsLoading={cardsLoading} dockMode={mode} meshEntry={selectedMeshEntry} muscleReferredZones={activeReferredZones} muscleTrPs={selectedMuscleTrPs} onBindCardToPin={handleBindCardToPin} onCardSearchChange={setCardSearchQuery} onChangeDockMode={setDetailDockMode} onChangePaintLevel={setPaintLevel} onChangePaintRadius={setPaintRadius} onClearReferredZones={handleClearReferredZones} onClose={handleCloseDetail} onDeleteOrResetPin={handleDeleteOrResetPin} onFocusSelection={handleFocusSelection} onHideMesh={handleHideMesh} onLocatePinWithCunRuler={handleLocatePinWithCunRuler} onMirrorPin={handleMirrorPin} onOpenCard={onOpenCard} onQuickCreatePinOnMesh={handleQuickCreatePinOnMesh} onReplayCunRuler={handleReplayCunRuler} onSelectPin={handleSelectPinFromDrawer} onSelectSequence={handleActivateSequenceFromDrawer} onStartRepositionPin={handleStartPlacePin} onTogglePaintReferred={handleTogglePaintReferred} onUnbindCardFromPin={handleUnbindCardFromPin} onUndoReferredSpot={handleUndoReferredSpot} paintLevel={paintLevel} paintRadius={paintRadius} relatedCards={relatedCards} selection={resolvedSelection} suggestedCards={suggestedPinCards} toolMode={toolMode}/>
+    <AnatomyCardDrawer cardSearchQuery={cardSearchQuery} cardSearchResults={cardSearchResults} cardSearching={cardSearching} cardSyncTick={cardSyncTick} cardsError={cardsError} cardsLoading={cardsLoading} dockMode={mode} isMeshIsolated={isCurrentMeshIsolated} meshEntry={selectedMeshEntry} muscleReferredZones={activeReferredZones} muscleTrPs={selectedMuscleTrPs} onBindCardToPin={handleBindCardToPin} onCardSearchChange={setCardSearchQuery} onChangeDockMode={setDetailDockMode} onChangePaintLevel={setPaintLevel} onChangePaintRadius={setPaintRadius} onClearReferredZones={handleClearReferredZones} onClose={handleCloseDetail} onDeleteOrResetPin={handleDeleteOrResetPin} onFocusSelection={handleFocusSelection} onHideMesh={handleHideMesh} onLocatePinWithCunRuler={handleLocatePinWithCunRuler} onMirrorPin={handleMirrorPin} onOpenCard={onOpenCard} onQuickCreatePinOnMesh={handleQuickCreatePinOnMesh} onReplayCunRuler={handleReplayCunRuler} onSelectPin={handleSelectPinFromDrawer} onSelectSequence={handleActivateSequenceFromDrawer} onStartRepositionPin={handleStartPlacePin} onToggleIsolateMesh={handleToggleIsolateMesh} onTogglePaintReferred={handleTogglePaintReferred} onUnbindCardFromPin={handleUnbindCardFromPin} onUndoReferredSpot={handleUndoReferredSpot} paintLevel={paintLevel} paintRadius={paintRadius} relatedCards={relatedCards} selection={resolvedSelection} suggestedCards={suggestedPinCards} toolMode={toolMode}/>
   );
 
   const statusStripClass =
@@ -3478,7 +3580,7 @@ export const AnatomyPage: React.FC<AnatomyPageProps> = ({
 
       {/* 中央 3D 檢視畫布與浮動控制列 */}
       <section className="anatomy-stage">
-        <AnatomyViewport activeReferredZones={activeReferredZones} activeSequence={activeSequence} cameraPresetRequest={cameraPresetRequest} colorMode={colorMode} cunRuler={cunRuler} focusSelectedNonce={focusSelectedNonce} hiddenMeshNames={hiddenMeshNames} navigationMode={effectiveNavigationMode} onCunRulerComputed={setCunRulerComputed} onHoverChange={setHoverTarget} onLayerStateChange={handleLayerStateChange} onMovePinAtSurface={handleMovePinAtSurface} onPaintReferredStroke={handlePaintReferredStroke} onPickCunLandmark={handlePickCunLandmark} onPinDisambiguate={setDisambiguationMenu} onPlacePinAtSurface={handlePlacePinAtSurface} onSelect={handleSelectFromViewport} paintBrushActive={isPaintBrushActive} paintLevel={paintLevel} paintRadius={paintRadius} parentLayerVisibility={effectiveParentLayerVisibility} pinFocusMode={pinFocusMode} pinMarkerScale={pinMarkerScale} pins={pins} retryTokens={retryTokens} selectedMeshLayerId={selectedMeshLayerId} selectedMeshName={selectedMeshName} selectedPinId={selectedPinId} subLayerOpacities={subLayerOpacities} subLayerVisibility={subLayerVisibility} toolMode={toolMode} visiblePinTypes={visiblePinTypes}/>
+        <AnatomyViewport activeReferredZones={activeReferredZones} activeSequence={activeSequence} cameraPresetRequest={cameraPresetRequest} colorMode={colorMode} cunRuler={cunRuler} focusSelectedNonce={focusSelectedNonce} hiddenMeshNames={hiddenMeshNames} muscleIsolate={muscleIsolate} navigationMode={effectiveNavigationMode} onCunRulerComputed={setCunRulerComputed} onHoverChange={setHoverTarget} onLayerStateChange={handleLayerStateChange} onMovePinAtSurface={handleMovePinAtSurface} onPaintReferredStroke={handlePaintReferredStroke} onPickCunLandmark={handlePickCunLandmark} onPinDisambiguate={setDisambiguationMenu} onPlacePinAtSurface={handlePlacePinAtSurface} onSelect={handleSelectFromViewport} paintBrushActive={isPaintBrushActive} paintLevel={paintLevel} paintRadius={paintRadius} parentLayerVisibility={effectiveParentLayerVisibility} pinFocusMode={pinFocusMode} pinMarkerScale={pinMarkerScale} pins={pins} retryTokens={retryTokens} selectedMeshLayerId={selectedMeshLayerId} selectedMeshName={selectedMeshName} selectedPinId={selectedPinId} subLayerOpacities={subLayerOpacities} subLayerVisibility={subLayerVisibility} toolMode={toolMode} visiblePinTypes={visiblePinTypes}/>
 
         {/* 左側工作台收合時左上角精簡膠囊列 */}
         {!sidebarOpen && (
@@ -3657,6 +3759,102 @@ export const AnatomyPage: React.FC<AnatomyPageProps> = ({
             ))}
           </div>
         </div>
+
+        {/* 肌肉獨顯／聚焦控制列 */}
+        {muscleIsolate !== null && (
+          <div
+            role="region"
+            aria-label="肌肉獨顯控制列"
+            className="anatomy-isolate-bar"
+          >
+            <span className="anatomy-isolate-title" title={muscleIsolate.targetMeshName}>
+              獨顯：{isolateTargetZhName}
+            </span>
+            <div className="anatomy-isolate-group" role="group" aria-label="其餘肌肉顯示方式">
+              <button
+                type="button"
+                className={`anatomy-btn${muscleIsolate.othersMode === IsolateOthersMode.DIM ? ' on' : ''}`}
+                onClick={() =>
+                  setMuscleIsolate((cur) =>
+                    cur !== null ? { ...cur, othersMode: IsolateOthersMode.DIM } : cur,
+                  )
+                }
+              >
+                淡化其餘
+              </button>
+              <button
+                type="button"
+                className={`anatomy-btn${muscleIsolate.othersMode === IsolateOthersMode.HIDE ? ' on' : ''}`}
+                onClick={() =>
+                  setMuscleIsolate((cur) =>
+                    cur !== null ? { ...cur, othersMode: IsolateOthersMode.HIDE } : cur,
+                  )
+                }
+              >
+                隱形其餘
+              </button>
+            </div>
+            <label className="anatomy-isolate-slider">
+              <span>不透明度 {Math.round(muscleIsolate.othersOpacity * 100)}%</span>
+              <input
+                type="range"
+                aria-label="其餘肌肉不透明度"
+                min={ISOLATE_MIN_OPACITY}
+                max={ISOLATE_MAX_OPACITY}
+                step={0.05}
+                value={muscleIsolate.othersOpacity}
+                onChange={(event) => {
+                  const nextOpacity = Number(event.target.value);
+                  setMuscleIsolate((cur) =>
+                    cur !== null
+                      ? {
+                          ...cur,
+                          othersMode: IsolateOthersMode.DIM,
+                          othersOpacity: nextOpacity,
+                        }
+                      : cur,
+                  );
+                }}
+              />
+            </label>
+            <label className="anatomy-isolate-check">
+              <input
+                type="checkbox"
+                checked={muscleIsolate.keepSkeleton}
+                onChange={(event) => {
+                  const checked = event.target.checked;
+                  setMuscleIsolate((cur) =>
+                    cur !== null ? { ...cur, keepSkeleton: checked } : cur,
+                  );
+                }}
+              />
+              <span>保留骨骼</span>
+            </label>
+            {isolateHasContralateral && (
+              <label className="anatomy-isolate-check">
+                <input
+                  type="checkbox"
+                  checked={muscleIsolate.includeContralateral}
+                  onChange={(event) => {
+                    const checked = event.target.checked;
+                    setMuscleIsolate((cur) =>
+                      cur !== null ? { ...cur, includeContralateral: checked } : cur,
+                    );
+                  }}
+                />
+                <span>含對側</span>
+              </label>
+            )}
+            <button
+              type="button"
+              className="anatomy-btn danger-outline"
+              onClick={() => setMuscleIsolate(null)}
+              title="退出獨顯 (Esc)"
+            >
+              退出獨顯
+            </button>
+          </div>
+        )}
 
         {/* 左下角操控提示 */}
         <div className="anatomy-hint-pill">

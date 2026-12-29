@@ -11,6 +11,7 @@ import {
   ANATOMY_SUB_LAYER_CONFIGS,
   AnatomyCardSummary,
   AnatomyDetailDockMode,
+  AnatomyLayerId,
   AnatomyPin,
   AnatomySelection,
   AnatomySubLayerId,
@@ -54,6 +55,8 @@ export interface AnatomyCardDrawerProps {
   readonly onChangeDockMode?: (mode: AnatomyDetailDockMode) => void;
   readonly onClose: () => void;
   readonly onFocusSelection?: () => void;
+  readonly isMeshIsolated?: boolean;
+  readonly onToggleIsolateMesh?: (meshName: string) => void;
   readonly onHideMesh?: (meshName: string) => void;
   readonly onSelectSequence?: (sequenceId: string) => void;
   readonly onStartRepositionPin?: (pinId: string) => void;
@@ -409,6 +412,8 @@ export const AnatomyCardDrawer: React.FC<AnatomyCardDrawerProps> = ({
   onChangeDockMode,
   onClose,
   onFocusSelection,
+  isMeshIsolated = false,
+  onToggleIsolateMesh,
   onHideMesh,
   onSelectSequence,
   onStartRepositionPin,
@@ -815,6 +820,18 @@ export const AnatomyCardDrawer: React.FC<AnatomyCardDrawerProps> = ({
                     onClick={onFocusSelection}
                   >
                     聚焦視角
+                  </button>
+                )}
+              {selection.kind === SelectionKind.MESH &&
+                selection.layerId === AnatomyLayerId.MUSCLES &&
+                isMuscleSubLayer(selection.subLayerId) &&
+                onToggleIsolateMesh !== undefined && (
+                  <button
+                    type="button"
+                    className={`anatomy-btn${isMeshIsolated ? ' on' : ''}`}
+                    onClick={() => onToggleIsolateMesh(selection.meshName)}
+                  >
+                    {isMeshIsolated ? '退出獨顯' : '獨顯此肌'}
                   </button>
                 )}
               {!isPin && onHideMesh !== undefined && (

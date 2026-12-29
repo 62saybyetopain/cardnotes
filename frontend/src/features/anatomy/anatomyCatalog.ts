@@ -43,6 +43,38 @@ export function splitSideSuffix(meshName: string): { readonly baseEn: string; re
   return { baseEn: trimmed, side: null };
 }
 
+export function getContralateralMeshName(meshName: string): string | null {
+  const { baseEn, side } = splitSideSuffix(meshName);
+  if (side === null || baseEn.length === 0) {
+    return null;
+  }
+  return `${baseEn}.${side === 'r' ? 'l' : 'r'}`;
+}
+
+export function matchesMuscleIsolateTarget(
+  candidateMeshName: string,
+  targetMeshName: string,
+  includeContralateral: boolean,
+): boolean {
+  const candidateTrim = candidateMeshName.trim();
+  const targetTrim = targetMeshName.trim();
+  if (candidateTrim.length === 0 || targetTrim.length === 0) {
+    return false;
+  }
+  if (candidateTrim.toLowerCase() === targetTrim.toLowerCase()) {
+    return true;
+  }
+  if (!includeContralateral) {
+    return false;
+  }
+  const cand = splitSideSuffix(candidateTrim);
+  const tgt = splitSideSuffix(targetTrim);
+  if (cand.side === null || tgt.side === null || cand.side === tgt.side) {
+    return false;
+  }
+  return normalizeKey(cand.baseEn) === normalizeKey(tgt.baseEn);
+}
+
 const TONIC_KEY_SET = new Set<string>(muscleFunctionMap.tonic.map(normalizeKey));
 const PHASIC_KEY_SET = new Set<string>(muscleFunctionMap.phasic.map(normalizeKey));
 

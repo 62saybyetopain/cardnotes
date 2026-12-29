@@ -66,7 +66,7 @@ export const RATIO_PRESETS: readonly RatioPreset[] = [
   { id: 'r3_4', label: '3/4', numerator: 3, denominator: 4 },
 ];
 
-const RULER_SURFACE_OFFSET = 0.0032;
+const RULER_SURFACE_OFFSET = 0.0045;
 const RULER_TUBE_RADIUS = 0.0018;
 const LANDMARK_SPHERE_RADIUS = 0.0052;
 const TARGET_SPHERE_RADIUS = 0.0066;
@@ -244,11 +244,12 @@ function addMarkerSphere(
   radius: number,
   colorHex: number,
   renderOrder: number,
+  depthTest: boolean,
 ): void {
   const geo = new THREE.SphereGeometry(radius, 14, 14);
   const mat = new THREE.MeshBasicMaterial({
     color: colorHex,
-    depthTest: true,
+    depthTest,
     depthWrite: false,
     transparent: true,
     opacity: 0.98,
@@ -312,15 +313,23 @@ function samplePointAtArcLength(
   };
 }
 
+export interface RebuildCunRulerOptions {
+  readonly overlayAboveSkin?: boolean;
+}
+
 export function rebuildCunRulerGroup(
   rulerGroup: THREE.Group,
   loadedLayersMap: ReadonlyMap<AnatomyLayerId, THREE.Group>,
   state: CunRulerState,
+  options?: RebuildCunRulerOptions,
 ): CunRulerComputed | null {
   clearCunRulerGroup(rulerGroup);
   if (!state.enabled) {
     return null;
   }
+
+  const overlayAboveSkin = options?.overlayAboveSkin === true;
+  const depthTest = !overlayAboveSkin;
 
   const { landmarkA, landmarkB } = state;
   if (landmarkA === null && landmarkB === null) {
@@ -336,6 +345,7 @@ export function rebuildCunRulerGroup(
       LANDMARK_SPHERE_RADIUS,
       0x38bdf8,
       920,
+      depthTest,
     );
   }
   if (landmarkB !== null) {
@@ -347,6 +357,7 @@ export function rebuildCunRulerGroup(
       LANDMARK_SPHERE_RADIUS,
       0xa78bfa,
       920,
+      depthTest,
     );
   }
 
@@ -471,11 +482,14 @@ export function rebuildCunRulerGroup(
     );
     const tubeMat = new THREE.MeshBasicMaterial({
       color: 0x22d3ee,
-      depthTest: true,
+      depthTest,
       depthWrite: false,
       transparent: true,
       opacity: 0.92,
       toneMapped: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     const tube = new THREE.Mesh(tubeGeo, tubeMat);
     tube.renderOrder = 910;
@@ -549,11 +563,14 @@ export function rebuildCunRulerGroup(
     tickGeo.setAttribute('position', new THREE.Float32BufferAttribute(tickPositions, 3));
     const tickMat = new THREE.LineBasicMaterial({
       color: 0xe0f2fe,
-      depthTest: true,
+      depthTest,
       depthWrite: false,
       transparent: true,
       opacity: 0.95,
       toneMapped: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     const ticks = new THREE.LineSegments(tickGeo, tickMat);
     ticks.renderOrder = 915;
@@ -572,13 +589,14 @@ export function rebuildCunRulerGroup(
     TARGET_SPHERE_RADIUS,
     isOutOfRange ? 0xef4444 : 0xfacc15,
     925,
+    depthTest,
   );
 
   const stemEnd = targetSample.point.clone().addScaledVector(targetSample.normal, 0.014);
   const stemGeo = new THREE.BufferGeometry().setFromPoints([targetSample.point, stemEnd]);
   const stemMat = new THREE.LineBasicMaterial({
     color: isOutOfRange ? 0xfca5a5 : 0xfef08a,
-    depthTest: true,
+    depthTest,
     depthWrite: false,
     transparent: true,
     opacity: 0.95,
