@@ -263,10 +263,10 @@ export type SketchLineStyle = "smoothstep" | "straight" | "bezier";
 
 export const SKETCH_TEXT_MAX = 1000;
 export const SKETCH_LABEL_MAX = 80;
-export const SKETCH_DEFAULT_W = 180;
-export const SKETCH_DEFAULT_H = 56;
+export const SKETCH_DEFAULT_W = 240;
+export const SKETCH_DEFAULT_H = 76;
 export const SKETCH_JUNCTION_SIZE = 14;
-export const SKETCH_COLORS = ["slate", "blue", "green", "amber", "purple", "rose"] as const;
+export const SKETCH_COLORS = ["slate", "blue", "green", "amber", "red", "purple"] as const;
 
 export const SKETCH_ROLE_ORDER: readonly Exclude<SketchNodeRole, "junction">[] = [
   "idea",
@@ -284,9 +284,9 @@ export const SKETCH_ROLE_META: Record<
   idea: { label: "想法", short: "想法", icon: "💡", defaultColor: "slate", accent: "#64748b" },
   goal: { label: "目標", short: "目標", icon: "🎯", defaultColor: "blue", accent: "#3b82f6" },
   action: { label: "行動待辦", short: "行動", icon: "☑", defaultColor: "green", accent: "#10b981" },
-  question: { label: "疑問", short: "疑問", icon: "❓", defaultColor: "purple", accent: "#8b5cf6" },
-  risk: { label: "風險", short: "風險", icon: "⚠", defaultColor: "rose", accent: "#f43f5e" },
-  decision: { label: "決策", short: "決策", icon: "◆", defaultColor: "amber", accent: "#f59e0b" },
+  question: { label: "疑問", short: "疑問", icon: "❓", defaultColor: "amber", accent: "#f59e0b" },
+  risk: { label: "風險", short: "風險", icon: "⚠", defaultColor: "red", accent: "#ef4444" },
+  decision: { label: "決策", short: "決策", icon: "◆", defaultColor: "purple", accent: "#8b5cf6" },
   junction: { label: "匯流點", short: "", icon: "", defaultColor: "slate", accent: "#64748b" },
 };
 

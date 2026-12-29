@@ -113,7 +113,9 @@ _QUESTION_KEYS = (
     "archive_path",
     "created_at",
 )
-_QUESTION_COLUMNS = ", ".join(f"bq.{k}" for k in _QUESTION_KEYS)
+_QUESTION_COLUMNS = ", ".join(
+    "bq.kind AS question_kind" if k == "kind" else f"bq.{k}" for k in _QUESTION_KEYS
+)
 # 這些表以 board_id 指向白板，是「白板自己擁有、隨白板消失」的內容；卡片與文獻本體不在其中
 _BOARD_CONTENT_TABLES = {
     "cards": "board_cards",
@@ -152,10 +154,10 @@ def _question_row(conn, board_id):
 
 
 def _question_info(row):
-    """問題白板的欄位；一般白板（沒有問題列，或 LEFT JOIN 沒對到而 kind 為 None）回傳 None。"""
-    if row is None or row["kind"] is None:
+    """問題白板的欄位；一般白板（沒有問題列，或 LEFT JOIN 沒對到而 question_kind 為 None）回傳 None。"""
+    if row is None or row["question_kind"] is None:
         return None
-    return {k: row[k] for k in _QUESTION_KEYS}
+    return {k: row["question_kind" if k == "kind" else k] for k in _QUESTION_KEYS}
 
 
 def _board_contents(conn, board_id):
@@ -442,7 +444,7 @@ def get_board_recommendations(board_id: str, request: Request, limit: int = Quer
 def list_boards(request: Request):
     with session(request, write=False) as conn:
         rows = conn.execute(
-            f"""SELECT b.id, b.name, b.kind, b.mindmap_title, COUNT(bc.card_id) AS card_count,
+            f"""SELECT b.id, b.name, b.kind AS board_kind, b.mindmap_title, COUNT(bc.card_id) AS card_count,
                        (SELECT COUNT(*) FROM board_sketch_nodes sn WHERE sn.board_id = b.id) AS sketch_node_count,
                        (SELECT COUNT(*) FROM board_sketch_edges se WHERE se.board_id = b.id) AS sketch_edge_count,
                        {_QUESTION_COLUMNS}
@@ -456,7 +458,7 @@ def list_boards(request: Request):
                 {
                     "id": r["id"],
                     "name": r["name"],
-                    "kind": r["kind"] or "board",
+                    "kind": r["board_kind"] or "board",
                     "mindmap_title": r["mindmap_title"] or "",
                     "card_count": r["card_count"],
                     "sketch_node_count": r["sketch_node_count"],
@@ -822,7 +824,7 @@ def patch_board_question(board_id: str, payload: BoardQuestionPatch, request: Re
             raise AppError(ErrorCode.NOT_FOUND, "這塊白板不是問題白板", {"board_id": board_id})
         if row["archived_at"] is not None:
             raise AppError(ErrorCode.INVALID_STATE, "已封存的問題不能修改", {"board_id": board_id})
-        kind = payload.kind.value if payload.kind is not None else row["kind"]
+        kind = payload.kind.value if payload.kind is not None else row["question_kind"]
         status = payload.status.value if payload.status is not None else row["status"]
         reason = payload.reason if payload.reason is not None else row["reason"]
         x = payload.x if payload.x is not None else row["x"]

@@ -21,10 +21,17 @@ import {
 } from "@xyflow/react";
 import { api } from "../api";
 import { isEditableTarget, isRemoveKey } from "../lib/keys";
-import { buildSketchTemplate, SKETCH_TEMPLATES, type SketchTemplateId } from "../lib/sketchTemplates";
+import { GRID_SIZE, placeCardsAvoidingCollisions, type LayoutBox } from "../lib/layout";
+import {
+  buildSketchTemplate,
+  placeSketchTemplateAvoidingCollisions,
+  SKETCH_TEMPLATES,
+  type SketchTemplateId,
+} from "../lib/sketchTemplates";
 import {
   SKETCH_DEFAULT_H,
   SKETCH_DEFAULT_W,
+  SKETCH_ROLE_META,
   type BoardCard,
   type BoardGroup,
   type BoardNote,
@@ -253,7 +260,45 @@ function SketchWarehouseCanvasInner({
   const [loading, setLoading] = useState(false);
   const nodesRef = useRef(nodes);
   nodesRef.current = nodes;
+  const displayNodesRef = useRef<WarehouseFlowNode[]>(nodes);
   const savedRef = useRef(new Map<string, { x: number; y: number; w: number; h: number }>());
+
+  const collectWarehouseObstacles = useCallback((): LayoutBox[] =>
+    displayNodesRef.current.map((n) => {
+      const g = savedRef.current.get(n.id);
+      const fallbackW =
+        n.type === "boardGroup"
+          ? 360
+          : n.type === "boardNote"
+            ? 260
+            : n.type === "boardSketch"
+              ? n.data.sketch.w
+              : 180;
+      const fallbackH =
+        n.type === "boardGroup"
+          ? 240
+          : n.type === "boardNote"
+            ? 220
+            : n.type === "boardSketch"
+              ? n.data.sketch.h
+              : 36;
+      return {
+        id: n.id,
+        x: g?.x ?? n.position.x,
+        y: g?.y ?? n.position.y,
+        w: g?.w ?? n.measured?.width ?? n.width ?? fallbackW,
+        h:
+          n.type === "boardSketch"
+            ? Math.max(g?.h ?? 0, n.measured?.height ?? n.height ?? 0) || fallbackH
+            : (g?.h ?? n.measured?.height ?? n.height ?? fallbackH),
+      };
+    }),
+  []);
+
+  const sketchNodeBoxStyle = (sk: BoardSketchNode) =>
+    sk.role === "junction"
+      ? { width: sk.w, height: sk.h, style: { width: sk.w, height: sk.h } }
+      : { width: sk.w, height: undefined, style: { width: sk.w, minHeight: sk.h, height: "auto" as const } };
 
   const onPatchSketch = useCallback(
     async (sid: string, patch: SketchNodePatch) => {
@@ -267,9 +312,7 @@ function SketchWarehouseCanvasInner({
           n.id === nodeId && n.type === "boardSketch"
             ? {
                 ...n,
-                width: optimistic.w,
-                height: optimistic.h,
-                style: { width: optimistic.w, height: optimistic.h },
+                ...sketchNodeBoxStyle(optimistic),
                 data: { ...n.data, sketch: optimistic },
               }
             : n,
@@ -283,9 +326,7 @@ function SketchWarehouseCanvasInner({
             n.id === nodeId && n.type === "boardSketch"
               ? {
                   ...n,
-                  width: updated.w,
-                  height: updated.h,
-                  style: { width: updated.w, height: updated.h },
+                  ...sketchNodeBoxStyle(updated),
                   data: { ...n.data, sketch: updated },
                 }
               : n,
@@ -297,9 +338,7 @@ function SketchWarehouseCanvasInner({
             n.id === nodeId && n.type === "boardSketch"
               ? {
                   ...n,
-                  width: prevSk.w,
-                  height: prevSk.h,
-                  style: { width: prevSk.w, height: prevSk.h },
+                  ...sketchNodeBoxStyle(prevSk),
                   data: { ...n.data, sketch: prevSk },
                 }
               : n,
@@ -341,9 +380,7 @@ function SketchWarehouseCanvasInner({
       id: `sk:${sk.id}`,
       type: "boardSketch",
       position: { x: sk.x, y: sk.y },
-      width: sk.w,
-      height: sk.h,
-      style: { width: sk.w, height: sk.h },
+      ...sketchNodeBoxStyle(sk),
       data: {
         sketch: sk,
         onPatch: (id, patch) => void onPatchSketch(id, patch),
@@ -358,6 +395,9 @@ function SketchWarehouseCanvasInner({
     const parent = nodesRef.current.find((n): n is SketchFlowNode => n.id === `sk:${sid}` && n.type === "boardSketch");
     if (!parent) return;
     const p = parent.data.sketch;
+    const childRole = p.role === "junction" ? "idea" : p.role;
+    const childStyle = childRole === "idea" && p.style === "minimal" ? "minimal" : "box";
+    const childColor = SKETCH_ROLE_META[childRole].defaultColor;
     const nx =
       dir === "right"
         ? p.x + p.w + 84
@@ -370,14 +410,26 @@ function SketchWarehouseCanvasInner({
         : dir === "top"
           ? p.y - SKETCH_DEFAULT_H - 76
           : p.y + (p.h - SKETCH_DEFAULT_H) / 2;
+    const pcx = p.x + p.w / 2;
+    const pcy = p.y + p.h / 2;
+    const obstacles = collectWarehouseObstacles().filter(
+      (o) => !(o.id.startsWith("group:") && pcx >= o.x && pcx <= o.x + o.w && pcy >= o.y && pcy <= o.y + o.h),
+    );
+    const baseX = Math.round(nx);
+    const baseY = Math.round(ny);
+    const placed = placeCardsAvoidingCollisions(
+      [{ id: "__new_sketch_child__", x: baseX, y: baseY, w: SKETCH_DEFAULT_W, h: SKETCH_DEFAULT_H }],
+      obstacles,
+      GRID_SIZE * 2,
+    ).get("__new_sketch_child__");
     try {
       const child = await api.createBoardSketchNode(board.id, {
         text: "新分支",
-        role: p.role === "junction" ? "idea" : p.role,
-        style: p.style === "minimal" ? "minimal" : "box",
-        color: p.color || "slate",
-        x: Math.round(nx),
-        y: Math.round(ny),
+        role: childRole,
+        style: childStyle,
+        color: childColor,
+        x: Math.round(placed?.x ?? baseX),
+        y: Math.round(placed?.y ?? baseY),
         w: SKETCH_DEFAULT_W,
         h: SKETCH_DEFAULT_H,
       });
@@ -583,6 +635,7 @@ function SketchWarehouseCanvasInner({
   }, [boardCards, onSelectCard, sketchEdges]);
 
   const displayNodes = useMemo<WarehouseFlowNode[]>(() => [...nodes, ...linkedCardNodes], [linkedCardNodes, nodes]);
+  displayNodesRef.current = displayNodes;
 
   const onBranchEdge = useCallback(
     async (edgeId: string, x: number, y: number) => {
@@ -830,15 +883,21 @@ function SketchWarehouseCanvasInner({
 
   const handleAddSketch = async () => {
     const c = flowCenter();
-    const off = (nodesRef.current.filter((n) => n.type === "boardSketch").length % 6) * 24;
+    const baseX = Math.round(c.x - SKETCH_DEFAULT_W / 2);
+    const baseY = Math.round(c.y - SKETCH_DEFAULT_H / 2);
+    const placed = placeCardsAvoidingCollisions(
+      [{ id: "__new_sketch__", x: baseX, y: baseY, w: SKETCH_DEFAULT_W, h: SKETCH_DEFAULT_H }],
+      collectWarehouseObstacles(),
+      GRID_SIZE * 2,
+    ).get("__new_sketch__");
     try {
       const sk = await api.createBoardSketchNode(board.id, {
         text: "新想法",
         role: "idea",
         style: "box",
-        color: "slate",
-        x: Math.round(c.x - SKETCH_DEFAULT_W / 2 + off),
-        y: Math.round(c.y - SKETCH_DEFAULT_H / 2 + off),
+        color: SKETCH_ROLE_META.idea.defaultColor,
+        x: Math.round(placed?.x ?? baseX),
+        y: Math.round(placed?.y ?? baseY),
         w: SKETCH_DEFAULT_W,
         h: SKETCH_DEFAULT_H,
       });
@@ -854,14 +913,20 @@ function SketchWarehouseCanvasInner({
   const handleTemplate = async (templateId: SketchTemplateId) => {
     setTplOpen(false);
     const c = flowCenter();
-    const tpl = buildSketchTemplate(templateId, c.x, c.y);
+    const rawTpl = buildSketchTemplate(templateId, c.x, c.y);
+    const { payload: tpl, shifted } = placeSketchTemplateAvoidingCollisions(
+      rawTpl,
+      collectWarehouseObstacles(),
+      GRID_SIZE * 4,
+    );
     try {
       const res = await api.batchCreateBoardSketch(board.id, tpl);
       res.nodes.forEach((s) => savedRef.current.set(`sk:${s.id}`, { x: s.x, y: s.y, w: s.w, h: s.h }));
       setNodes((ns) => [...ns.map((m) => ({ ...m, selected: false })), ...res.nodes.map(toSketchFlowNode)]);
       setSketchEdges((ls) => [...ls, ...res.edges]);
       void onBoardsChanged();
-      info(`已生成「${SKETCH_TEMPLATES.find((t) => t.id === templateId)?.label ?? templateId}」範本`);
+      const label = SKETCH_TEMPLATES.find((t) => t.id === templateId)?.label ?? templateId;
+      info(shifted ? `已於附近空白區域生成「${label}」範本（避開既有節點）` : `已生成「${label}」範本`);
     } catch (e) {
       report(e, "套用心智圖範本失敗");
     }

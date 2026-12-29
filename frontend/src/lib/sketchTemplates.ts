@@ -2,10 +2,12 @@ import {
   SKETCH_DEFAULT_H,
   SKETCH_DEFAULT_W,
   SKETCH_JUNCTION_SIZE,
+  SKETCH_ROLE_META,
   type SketchLineStyle,
   type SketchNodeRole,
   type SketchNodeStyle,
 } from "../types";
+import { GRID_SIZE, placeCardsAvoidingCollisions, type LayoutBox } from "./layout";
 
 export type SketchTemplateId = "logic_right" | "org_down" | "fishbone" | "radial";
 
@@ -56,12 +58,13 @@ function node(
 ): SketchTemplateNode {
   const role = opts.role ?? "idea";
   const isJunction = role === "junction";
+  const style: SketchNodeStyle = isJunction ? "minimal" : role === "idea" ? (opts.style ?? "box") : "box";
   return {
     temp_id,
     text: isJunction ? "" : text,
     role,
-    style: opts.style ?? (isJunction ? "minimal" : "box"),
-    color: opts.color ?? (role === "goal" ? "blue" : role === "action" ? "green" : role === "question" ? "amber" : role === "risk" ? "rose" : role === "decision" ? "purple" : "slate"),
+    style,
+    color: opts.color ?? SKETCH_ROLE_META[role].defaultColor,
     done: opts.done ?? 0,
     x: Math.round(x),
     y: Math.round(y),
@@ -87,18 +90,20 @@ export function buildSketchTemplate(
 ): SketchTemplatePayload {
   const hw = SKETCH_DEFAULT_W / 2;
   const hh = SKETCH_DEFAULT_H / 2;
+  const rootW = 260;
+  const rootH = 84;
 
   if (templateId === "logic_right") {
     return {
       nodes: [
-        node("root", "核心主題", cx - 260 - hw, cy - hh, { role: "goal", w: 196, h: 64 }),
-        node("b1", "面向一：現況", cx - 10 - hw, cy - 135 - hh, { role: "idea" }),
-        node("b2", "面向二：關鍵疑問", cx - 10 - hw, cy - hh, { role: "question" }),
-        node("b3", "面向三：風險評估", cx - 10 - hw, cy + 135 - hh, { role: "risk" }),
-        node("b1a", "補充觀察 1", cx + 240 - hw, cy - 175 - hh, { role: "idea", style: "minimal" }),
-        node("b1b", "補充觀察 2", cx + 240 - hw, cy - 95 - hh, { role: "idea", style: "minimal" }),
-        node("b2a", "待確認行動", cx + 240 - hw, cy - hh, { role: "action" }),
-        node("b3a", "緩解決策", cx + 240 - hw, cy + 135 - hh, { role: "decision" }),
+        node("root", "核心主題", cx - 350 - rootW / 2, cy - rootH / 2, { role: "goal", w: rootW, h: rootH }),
+        node("b1", "面向一：現況", cx - hw, cy - 180 - hh, { role: "idea" }),
+        node("b2", "面向二：關鍵疑問", cx - hw, cy - hh, { role: "question" }),
+        node("b3", "面向三：風險評估", cx - hw, cy + 180 - hh, { role: "risk" }),
+        node("b1a", "補充觀察 1", cx + 340 - hw, cy - 230 - hh, { role: "idea", style: "minimal" }),
+        node("b1b", "補充觀察 2", cx + 340 - hw, cy - 120 - hh, { role: "idea", style: "minimal" }),
+        node("b2a", "待確認行動", cx + 340 - hw, cy - hh, { role: "action" }),
+        node("b3a", "緩解決策", cx + 340 - hw, cy + 180 - hh, { role: "decision" }),
       ],
       edges: [
         edge("root", "b1", "smoothstep"),
@@ -115,14 +120,14 @@ export function buildSketchTemplate(
   if (templateId === "org_down") {
     return {
       nodes: [
-        node("root", "最終目標", cx - hw, cy - 150 - hh, { role: "goal", w: 200, h: 64 }),
-        node("c1", "階段一：研究", cx - 230 - hw, cy - 15 - hh, { role: "idea" }),
-        node("c2", "階段二：方案", cx - hw, cy - 15 - hh, { role: "decision" }),
-        node("c3", "階段三：執行", cx + 230 - hw, cy - 15 - hh, { role: "action" }),
-        node("c1a", "關鍵問題", cx - 320 - hw, cy + 125 - hh, { role: "question" }),
-        node("c1b", "蒐集證據", cx - 140 - hw, cy + 125 - hh, { role: "action" }),
-        node("c2a", "潛在風險", cx + 40 - hw, cy + 125 - hh, { role: "risk" }),
-        node("c3a", "檢核待辦", cx + 230 - hw, cy + 125 - hh, { role: "action" }),
+        node("root", "最終目標", cx - rootW / 2, cy - 200 - rootH / 2, { role: "goal", w: rootW, h: rootH }),
+        node("c1", "階段一：研究", cx - 300 - hw, cy - 20 - hh, { role: "idea" }),
+        node("c2", "階段二：方案", cx - hw, cy - 20 - hh, { role: "decision" }),
+        node("c3", "階段三：執行", cx + 300 - hw, cy - 20 - hh, { role: "action" }),
+        node("c1a", "關鍵問題", cx - 420 - hw, cy + 160 - hh, { role: "question" }),
+        node("c1b", "蒐集證據", cx - 140 - hw, cy + 160 - hh, { role: "action" }),
+        node("c2a", "潛在風險", cx + 140 - hw, cy + 160 - hh, { role: "risk" }),
+        node("c3a", "檢核待辦", cx + 420 - hw, cy + 160 - hh, { role: "action" }),
       ],
       edges: [
         edge("root", "c1", "smoothstep"),
@@ -140,17 +145,17 @@ export function buildSketchTemplate(
     const js = SKETCH_JUNCTION_SIZE / 2;
     return {
       nodes: [
-        node("tail", "起點背景", cx - 380 - hw, cy - hh, { role: "idea", w: 132, h: 44, style: "minimal" }),
-        node("j1", "", cx - 200 - js, cy - js, { role: "junction" }),
-        node("j2", "", cx - 20 - js, cy - js, { role: "junction" }),
-        node("j3", "", cx + 150 - js, cy - js, { role: "junction" }),
-        node("head", "問題結果", cx + 310 - hw, cy - hh, { role: "risk", w: 180, h: 64 }),
-        node("u1", "人員因素", cx - 290 - hw, cy - 150 - hh, { role: "question" }),
-        node("u2", "流程因素", cx - 110 - hw, cy - 150 - hh, { role: "question" }),
-        node("u3", "資源因素", cx + 60 - hw, cy - 150 - hh, { role: "question" }),
-        node("d1", "環境條件", cx - 290 - hw, cy + 150 - hh, { role: "idea" }),
-        node("d2", "工具限制", cx - 110 - hw, cy + 150 - hh, { role: "risk" }),
-        node("d3", "待驗證假設", cx + 60 - hw, cy + 150 - hh, { role: "action" }),
+        node("tail", "起點背景", cx - 540 - 90, cy - 30, { role: "idea", w: 180, h: 60, style: "minimal" }),
+        node("j1", "", cx - 300 - js, cy - js, { role: "junction" }),
+        node("j2", "", cx - 30 - js, cy - js, { role: "junction" }),
+        node("j3", "", cx + 240 - js, cy - js, { role: "junction" }),
+        node("head", "問題結果", cx + 480 - hw, cy - rootH / 2, { role: "risk", w: SKETCH_DEFAULT_W, h: rootH }),
+        node("u1", "人員因素", cx - 390 - hw, cy - 185 - hh, { role: "question" }),
+        node("u2", "流程因素", cx - 120 - hw, cy - 185 - hh, { role: "question" }),
+        node("u3", "資源因素", cx + 150 - hw, cy - 185 - hh, { role: "question" }),
+        node("d1", "環境條件", cx - 390 - hw, cy + 185 - hh, { role: "idea" }),
+        node("d2", "工具限制", cx - 120 - hw, cy + 185 - hh, { role: "risk" }),
+        node("d3", "待驗證假設", cx + 150 - hw, cy + 185 - hh, { role: "action" }),
       ],
       edges: [
         edge("tail", "j1", "straight"),
@@ -170,13 +175,13 @@ export function buildSketchTemplate(
   // radial（中心發散圖）
   return {
     nodes: [
-      node("root", "中心主題", cx - hw, cy - hh, { role: "goal", w: 196, h: 64 }),
-      node("r1", "目標", cx - 260 - hw, cy - 110 - hh, { role: "goal" }),
-      node("r2", "想法", cx + 260 - hw, cy - 110 - hh, { role: "idea" }),
-      node("r3", "疑問", cx - 260 - hw, cy + 110 - hh, { role: "question" }),
-      node("r4", "行動待辦", cx + 260 - hw, cy + 110 - hh, { role: "action" }),
-      node("r5", "風險", cx - hw, cy - 175 - hh, { role: "risk" }),
-      node("r6", "決策", cx - hw, cy + 175 - hh, { role: "decision" }),
+      node("root", "中心主題", cx - rootW / 2, cy - rootH / 2, { role: "goal", w: rootW, h: rootH }),
+      node("r1", "目標", cx - 350 - hw, cy - 135 - hh, { role: "goal" }),
+      node("r2", "想法", cx + 350 - hw, cy - 135 - hh, { role: "idea" }),
+      node("r3", "疑問", cx - 350 - hw, cy + 135 - hh, { role: "question" }),
+      node("r4", "行動待辦", cx + 350 - hw, cy + 135 - hh, { role: "action" }),
+      node("r5", "風險", cx - hw, cy - 225 - hh, { role: "risk" }),
+      node("r6", "決策", cx - hw, cy + 225 - hh, { role: "decision" }),
     ],
     edges: [
       edge("root", "r1", "bezier"),
@@ -186,5 +191,37 @@ export function buildSketchTemplate(
       edge("root", "r5", "bezier"),
       edge("root", "r6", "bezier"),
     ],
+  };
+}
+
+/** 將整組心智圖範本視為單一包圍盒，經 placeCardsAvoidingCollisions 平移至不與既有節點重疊的空白座標 */
+export function placeSketchTemplateAvoidingCollisions(
+  payload: SketchTemplatePayload,
+  obstacles: readonly LayoutBox[],
+  gridSize = GRID_SIZE * 4,
+): { payload: SketchTemplatePayload; shifted: boolean } {
+  if (payload.nodes.length === 0 || obstacles.length === 0) {
+    return { payload, shifted: false };
+  }
+  const minX = Math.min(...payload.nodes.map((n) => n.x));
+  const minY = Math.min(...payload.nodes.map((n) => n.y));
+  const maxX = Math.max(...payload.nodes.map((n) => n.x + n.w));
+  const maxY = Math.max(...payload.nodes.map((n) => n.y + n.h));
+  const placed = placeCardsAvoidingCollisions(
+    [{ id: "__sketch_template__", x: minX, y: minY, w: maxX - minX, h: maxY - minY }],
+    obstacles,
+    gridSize,
+  ).get("__sketch_template__");
+  if (!placed || (placed.x === minX && placed.y === minY)) {
+    return { payload, shifted: false };
+  }
+  const dx = Math.round(placed.x - minX);
+  const dy = Math.round(placed.y - minY);
+  return {
+    shifted: true,
+    payload: {
+      ...payload,
+      nodes: payload.nodes.map((n) => ({ ...n, x: n.x + dx, y: n.y + dy })),
+    },
   };
 }

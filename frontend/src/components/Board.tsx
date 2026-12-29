@@ -73,13 +73,14 @@ import {
 import { fitGroups, groupAtCenter, GROUP_PAD, GROUP_PAD_TOP, type GroupRect, type MovedGroup } from "../lib/groupFit";
 import { computeMagnetSnap, MAGNET_THRESHOLD_PX, quantizeFromStart, type MagnetGuide } from "../lib/magnet";
 import { normalizeRect, shouldMarqueeSelectGroup, type Rect } from "../lib/selectionRules";
-import { buildSketchTemplate, type SketchTemplateId } from "../lib/sketchTemplates";
+import { buildSketchTemplate, placeSketchTemplateAvoidingCollisions, type SketchTemplateId } from "../lib/sketchTemplates";
 import {
   LINK_STATUS_LABELS,
   RELATION_COLORS,
   RELATION_LABELS,
   SKETCH_DEFAULT_H,
   SKETCH_DEFAULT_W,
+  SKETCH_ROLE_META,
   type BoardCard,
   type BoardGroup,
   type BoardImage,
@@ -1807,6 +1808,11 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
   const onGroupRemove = useCallback((gid: string) => void removeGroupImpl.current?.(gid), []);
 
   // ---- 頭腦風暴分支格與視覺連線（完全獨立於語意 links 與靈感筆記） ----
+  const sketchNodeBoxStyle = (sk: BoardSketchNode) =>
+    sk.role === "junction"
+      ? { width: sk.w, height: sk.h, style: { width: sk.w, height: sk.h } }
+      : { width: sk.w, height: undefined, style: { width: sk.w, minHeight: sk.h, height: "auto" as const } };
+
   const sketchPatchImpl = useRef<((sid: string, patch: SketchNodePatch) => Promise<void>) | undefined>(undefined);
   sketchPatchImpl.current = async (sid, patch) => {
     if (!boardId) return;
@@ -1820,9 +1826,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         n.id === nodeId && n.type === "boardSketch"
           ? {
               ...n,
-              width: optimistic.w,
-              height: optimistic.h,
-              style: { width: optimistic.w, height: optimistic.h },
+              ...sketchNodeBoxStyle(optimistic),
               data: { ...n.data, sketch: optimistic },
             }
           : n,
@@ -1836,9 +1840,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           n.id === nodeId && n.type === "boardSketch"
             ? {
                 ...n,
-                width: updated.w,
-                height: updated.h,
-                style: { width: updated.w, height: updated.h },
+                ...sketchNodeBoxStyle(updated),
                 data: { ...n.data, sketch: updated },
               }
             : n,
@@ -1850,9 +1852,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           n.id === nodeId && n.type === "boardSketch"
             ? {
                 ...n,
-                width: prevSketch.w,
-                height: prevSketch.h,
-                style: { width: prevSketch.w, height: prevSketch.h },
+                ...sketchNodeBoxStyle(prevSketch),
                 data: { ...n.data, sketch: prevSketch },
               }
             : n,
@@ -1884,12 +1884,56 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
   };
   const onSketchDelete = useCallback((sid: string) => void sketchDeleteImpl.current?.(sid), []);
 
+  const collectSketchObstacles = useCallback((): LayoutBox[] =>
+    nodesRef.current.map((n) => {
+      if (n.type === "card") return nodeBox(n);
+      const g = saved.current.get(n.id);
+      const fallbackW =
+        n.type === "boardGroup"
+          ? 360
+          : n.type === "boardNote"
+            ? NOTE_DEFAULT_W
+            : n.type === "boardLiterature"
+              ? LIT_DEFAULT_W
+              : n.type === "boardImage"
+                ? n.data.w
+                : n.type === "boardSketch"
+                  ? n.data.sketch.w
+                  : 240;
+      const fallbackH =
+        n.type === "boardGroup"
+          ? 240
+          : n.type === "boardNote"
+            ? NOTE_DEFAULT_H
+            : n.type === "boardLiterature"
+              ? LIT_DEFAULT_H
+              : n.type === "boardImage"
+                ? n.data.h
+                : n.type === "boardSketch"
+                  ? n.data.sketch.h
+                  : 100;
+      return {
+        id: n.id,
+        x: g?.x ?? n.position.x,
+        y: g?.y ?? n.position.y,
+        w: g?.w ?? n.measured?.width ?? n.width ?? fallbackW,
+        h:
+          n.type === "boardSketch"
+            ? Math.max(g?.h ?? 0, n.measured?.height ?? n.height ?? 0) || fallbackH
+            : (g?.h ?? n.measured?.height ?? n.height ?? fallbackH),
+      };
+    }),
+  []);
+
   const sketchAddChildImpl = useRef<((sid: string, dir: SketchDirection) => Promise<void>) | undefined>(undefined);
   sketchAddChildImpl.current = async (sid, dir) => {
     if (!boardId) return;
     const parentNode = nodesRef.current.find((n): n is SketchFlowNode => n.id === `sk:${sid}` && n.type === "boardSketch");
     if (!parentNode) return;
     const p = parentNode.data.sketch;
+    const childRole = p.role === "junction" ? "idea" : p.role;
+    const childStyle = childRole === "idea" && p.style === "minimal" ? "minimal" : "box";
+    const childColor = SKETCH_ROLE_META[childRole].defaultColor;
     const gapX = 240;
     const gapY = 120;
     const nx =
@@ -1904,14 +1948,26 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         : dir === "top"
           ? p.y - SKETCH_DEFAULT_H - gapY * 0.65
           : p.y + (p.h - SKETCH_DEFAULT_H) / 2;
+    const pcx = p.x + p.w / 2;
+    const pcy = p.y + p.h / 2;
+    const obstacles = collectSketchObstacles().filter(
+      (o) => !(o.id.startsWith("group:") && pcx >= o.x && pcx <= o.x + o.w && pcy >= o.y && pcy <= o.y + o.h),
+    );
+    const baseX = Math.round(nx);
+    const baseY = Math.round(ny);
+    const placed = placeCardsAvoidingCollisions(
+      [{ id: "__new_sketch_child__", x: baseX, y: baseY, w: SKETCH_DEFAULT_W, h: SKETCH_DEFAULT_H }],
+      obstacles,
+      GRID_SIZE * 2,
+    ).get("__new_sketch_child__");
     try {
       const child = await api.createBoardSketchNode(boardId, {
         text: "新分支",
-        role: p.role === "junction" ? "idea" : p.role,
-        style: p.style === "minimal" ? "minimal" : "box",
-        color: p.color || "slate",
-        x: Math.round(nx),
-        y: Math.round(ny),
+        role: childRole,
+        style: childStyle,
+        color: childColor,
+        x: Math.round(placed?.x ?? baseX),
+        y: Math.round(placed?.y ?? baseY),
         w: SKETCH_DEFAULT_W,
         h: SKETCH_DEFAULT_H,
       });
@@ -1929,9 +1985,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           id: `sk:${child.id}`,
           type: "boardSketch",
           position: { x: child.x, y: child.y },
-          width: child.w,
-          height: child.h,
-          style: { width: child.w, height: child.h },
+          ...sketchNodeBoxStyle(child),
           selected: true,
           data: { sketch: child, onPatch: onSketchPatch, onAddChild: onSketchAddChild, onDelete: onSketchDelete },
         },
@@ -1949,9 +2003,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
       id: `sk:${sk.id}`,
       type: "boardSketch",
       position: { x: sk.x, y: sk.y },
-      width: sk.w,
-      height: sk.h,
-      style: { width: sk.w, height: sk.h },
+      ...sketchNodeBoxStyle(sk),
       data: { sketch: sk, onPatch: onSketchPatch, onAddChild: onSketchAddChild, onDelete: onSketchDelete },
     }),
     [onSketchAddChild, onSketchDelete, onSketchPatch],
@@ -4817,15 +4869,22 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
         const center = b
           ? rf.screenToFlowPosition({ x: b.left + b.width / 2, y: b.top + b.height / 2 })
           : { x: 240, y: 180 };
-        const off = (nodesRef.current.filter((n) => n.type === "boardSketch").length % 6) * 24;
+        const baseX = Math.round(center.x - SKETCH_DEFAULT_W / 2);
+        const baseY = Math.round(center.y - SKETCH_DEFAULT_H / 2);
+        const obstacles = collectSketchObstacles();
+        const placed = placeCardsAvoidingCollisions(
+          [{ id: "__new_sketch__", x: baseX, y: baseY, w: SKETCH_DEFAULT_W, h: SKETCH_DEFAULT_H }],
+          obstacles,
+          GRID_SIZE * 2,
+        ).get("__new_sketch__");
         try {
           const sk = await api.createBoardSketchNode(boardId, {
             text: "新想法",
             role: "idea",
             style: "box",
-            color: "slate",
-            x: Math.round(center.x - SKETCH_DEFAULT_W / 2 + off),
-            y: Math.round(center.y - SKETCH_DEFAULT_H / 2 + off),
+            color: SKETCH_ROLE_META.idea.defaultColor,
+            x: Math.round(placed?.x ?? baseX),
+            y: Math.round(placed?.y ?? baseY),
             w: SKETCH_DEFAULT_W,
             h: SKETCH_DEFAULT_H,
           });
@@ -4846,13 +4905,22 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
           ? rf.screenToFlowPosition({ x: b.left + b.width / 2, y: b.top + b.height / 2 })
           : { x: 240, y: 180 };
         try {
-          const payload = buildSketchTemplate(templateId, center.x, center.y);
+          const rawPayload = buildSketchTemplate(templateId, center.x, center.y);
+          const { payload, shifted } = placeSketchTemplateAvoidingCollisions(
+            rawPayload,
+            collectSketchObstacles(),
+            GRID_SIZE * 4,
+          );
           const res = await api.batchCreateBoardSketch(boardId, payload);
           res.nodes.forEach((s) => saved.current.set(`sk:${s.id}`, { x: s.x, y: s.y, w: s.w, h: s.h }));
           setNodes((ns) => [...ns.map((m) => ({ ...m, selected: false })), ...res.nodes.map(toSketchNode)]);
           setSketchEdges((ls) => [...ls, ...res.edges]);
           setSelectedSketchEdgeIds(new Set());
-          info("已插入心智圖範本，可自由拖曳、增刪與分岔");
+          info(
+            shifted
+              ? "已於附近空白區域插入心智圖範本（避開既有節點），可自由拖曳、增刪與分岔"
+              : "已插入心智圖範本，可自由拖曳、增刪與分岔",
+          );
         } catch (e) {
           report(e, "插入心智圖範本失敗");
         }

@@ -443,3 +443,53 @@ def test_sketch_sync_export_overwrite_and_atomic_diff_apply(client):
     final_draft = client.get(f"/api/boards/{new_draft_id}").json()
     assert final_draft["kind"] == "sketch"
     assert len(final_draft["sketch_nodes"]) == 1
+
+
+def test_list_boards_question_null_for_regular_and_sketch_boards(client):
+    """回歸測試：boards.kind 與 board_questions.kind 撞名不得導致一般白板或草稿誤帶 question 物件。"""
+    regular = _board(client, "一般白板", kind="board")
+    sketch = _board(client, "自由草稿", kind="sketch")
+    q_resp = client.post(
+        f"/api/boards/{regular['id']}/questions",
+        json={"name": "子問題", "kind": "question", "x": 80, "y": 80},
+    )
+    assert q_resp.status_code == 201, q_resp.text
+    child_q = q_resp.json()
+
+    listed = client.get("/api/boards")
+    assert listed.status_code == 200, listed.text
+    by_id = {b["id"]: b for b in listed.json()["boards"]}
+
+    assert regular["id"] in by_id
+    assert by_id[regular["id"]]["kind"] == "board"
+    assert by_id[regular["id"]]["question"] is None
+
+    assert sketch["id"] in by_id
+    assert by_id[sketch["id"]]["kind"] == "sketch"
+    assert by_id[sketch["id"]]["question"] is None
+
+    assert child_q["id"] in by_id
+    assert by_id[child_q["id"]]["kind"] == "board"
+    assert by_id[child_q["id"]]["question"] is not None
+    assert by_id[child_q["id"]]["question"]["parent_board_id"] == regular["id"]
+    assert by_id[child_q["id"]]["question"]["kind"] == "question"
+
+    # 單板查詢亦一致
+    detail_regular = client.get(f"/api/boards/{regular['id']}").json()
+    assert detail_regular["kind"] == "board"
+    assert detail_regular["question"] is None
+
+    detail_sketch = client.get(f"/api/boards/{sketch['id']}").json()
+    assert detail_sketch["kind"] == "sketch"
+    assert detail_sketch["question"] is None
+
+    detail_child = client.get(f"/api/boards/{child_q['id']}").json()
+    assert detail_child["question"] is not None
+    assert detail_child["question"]["parent_board_id"] == regular["id"]
+    assert detail_child["question"]["kind"] == "question"
+
+    # patch 問題白板未傳 kind 時，仍應正確讀取 question_kind 並保留原值
+    patched_q = client.patch(f"/api/boards/{child_q['id']}/question", json={"status": "splitting"})
+    assert patched_q.status_code == 200, patched_q.text
+    assert patched_q.json()["kind"] == "question"
+    assert patched_q.json()["status"] == "splitting"
