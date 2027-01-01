@@ -547,23 +547,13 @@ export function LeftPanel(p: Props) {
       await api.renameBoard(b.id, name.trim());
       p.onBoardsChanged();
     }, "改名失敗");
-  // 電腦端一律走刪除預覽對話框（會列出底下的問題白板、靈感筆記與文獻擺放）；
-  // Dexie 沒有問題白板，也沒有預覽端點（Proxy 會回 501），維持原本的單純確認
+  // 雙端一律走刪除預覽對話框（列出底下的問題白板、靈感筆記、文獻擺放與封存選項）
   const deleteBoard = (b: BoardSummary) => {
-    if (!isDexie) {
-      setDeletingBoardId(b.id);
-      return;
-    }
-    void run(async () => {
-      if (!window.confirm(`刪除白板「${b.name}」？\n只會刪除白板與卡片的擺放位置，卡片本身不會被刪除。`)) return;
-      await api.deleteBoard(b.id);
-      p.onBoardsChanged();
-    }, "刪除白板失敗");
+    setDeletingBoardId(b.id);
   };
 
-  // 已封存的問題：電腦端才有。白板清單一變（刪除、封存、覆蓋還原）就重查；失敗要大聲報錯，不默默顯示舊資料
+  // 已封存的問題：雙端皆載入。白板清單一變（刪除、封存、覆蓋還原）就重查；失敗要大聲報錯，不默默顯示舊資料
   useEffect(() => {
-    if (isDexie) return;
     let alive = true;
     api
       .listArchivedQuestions()
@@ -577,7 +567,7 @@ export function LeftPanel(p: Props) {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [p.boards, isDexie]);
+  }, [p.boards]);
 
   // ---- 標籤 ----
   const createTag = (axis: Axis, parent: Tag | null) =>
@@ -793,7 +783,7 @@ export function LeftPanel(p: Props) {
           </button>
         </div>
         {regularBoards.length === 0 && <div className="muted pad">還沒有白板</div>}
-        {isDexie && (
+        {!p.showBoardUi && (
           <BoardTree
             boards={regularBoards}
             boardId={p.boardId}
@@ -802,7 +792,7 @@ export function LeftPanel(p: Props) {
             onDelete={deleteBoard}
           />
         )}
-        {!isDexie && (
+        {p.showBoardUi && (
           <ul className="plain">
             {/* 只列一般白板；問題白板從母白板進入，獨立想法草稿另列於下方 */}
             {regularBoards

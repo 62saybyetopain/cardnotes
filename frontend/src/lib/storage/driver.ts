@@ -11,23 +11,31 @@ import type {
   ActivitySummaryResponse,
   ActivityTask,
   ActivityTasksResponse,
+  ArchivedQuestion,
   PlanHorizon,
   PlanStatus,
   TaskCadence,
   TaskStatus,
   BoardCard,
+  BoardChildrenMode,
   BoardData,
+  BoardDeletePreview,
   BoardGroup,
   BoardImage,
   BoardKind,
   BoardLink,
   BoardLiterature,
   BoardNote,
+  BoardQuestion,
   BoardSketchBranchResult,
   BoardSketchEdge,
   BoardSketchNode,
   BoardSketchTransferResult,
   BoardSummary,
+  QuestionPage,
+  QuestionRelation,
+  QuestionRelationEdge,
+  QuestionRelationType,
   SketchEndpointKind,
   SketchLineStyle,
   SketchNodeRole,
@@ -194,7 +202,46 @@ export interface StorageDriver {
   listBoards(): Promise<{ boards: BoardSummary[] }>;
   createBoard(name: string, kind?: BoardKind): Promise<BoardSummary>;
   renameBoard(id: string, name: string): Promise<{ id: string; name: string }>;
-  deleteBoard(id: string): Promise<{ deleted: boolean }>;
+  deleteBoard(
+    id: string,
+    opts?: { children?: BoardChildrenMode; keep_record?: boolean; reason?: string },
+  ): Promise<{ deleted: boolean; deleted_count?: number; archived_count?: number; promoted_count?: number }>;
+  boardDeletePreview(id: string): Promise<BoardDeletePreview>;
+  createBoardQuestion(
+    parent_board_id: string,
+    body: { name: string; kind?: BoardQuestion["kind"]; reason?: string; x: number; y: number; w?: number; h?: number },
+  ): Promise<BoardSummary>;
+  patchBoardQuestion(
+    board_id: string,
+    patch: {
+      kind?: BoardQuestion["kind"];
+      status?: BoardQuestion["status"];
+      reason?: string;
+      x?: number;
+      y?: number;
+      w?: number;
+      h?: number;
+    },
+  ): Promise<BoardQuestion>;
+  listArchivedQuestions(): Promise<{ questions: ArchivedQuestion[] }>;
+  boardQuestionPage(id: string): Promise<QuestionPage>;
+  moveBoardQuestion(
+    board_id: string,
+    new_parent_board_id: string | null,
+  ): Promise<{ moved: boolean; board_id: string; parent_board_id: string | null; x: number | null; y: number | null }>;
+  listQuestionRelations(board_id: string): Promise<{ relations: QuestionRelation[] }>;
+  createQuestionRelation(body: {
+    source_board_id: string;
+    target_board_id: string;
+    relation_type: QuestionRelationType;
+  }): Promise<{ id: string; existed: boolean }>;
+  deleteQuestionRelation(id: string): Promise<{ deleted: boolean }>;
+  listAllQuestionRelations(): Promise<{ relations: QuestionRelationEdge[] }>;
+  createQuestionRelationsBatch(body: {
+    source_board_id: string;
+    target_board_ids: string[];
+    relation_type: QuestionRelationType;
+  }): Promise<{ results: { target_board_id: string; id: string; existed: boolean }[] }>;
   getBoard(id: string): Promise<BoardData>;
   addToBoard(board_id: string, card_id: string, x: number, y: number): Promise<Omit<BoardCard, "title" | "body" | "updated_at">>;
   patchBoardCards(board_id: string, items: { card_id: string; x: number; y: number; w?: number; h?: number | null }[]): Promise<{ updated: number }>;

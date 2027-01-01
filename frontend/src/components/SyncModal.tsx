@@ -423,6 +423,41 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
       ? !incomingLitPlacements.has(`${p.board_id}:${p.literature_id}`)
       : !incomingBoards.has(p.board_id) || !keptLocalLitIds.has(p.literature_id),
   );
+  const hasQuestionsPkg = Array.isArray(pkg.board_questions);
+  const hasRelationsPkg = Array.isArray(pkg.question_relations);
+  const incomingQByBoard = new Map((pkg.board_questions ?? []).map((q) => [q.board_id, q]));
+  const lostQuestions = (local.board_questions ?? []).filter((q) =>
+    hasQuestionsPkg
+      ? !incomingQByBoard.has(q.board_id)
+      : !incomingBoards.has(q.board_id) || (q.parent_board_id !== null && !incomingBoards.has(q.parent_board_id)),
+  );
+  const changedQuestions = hasQuestionsPkg
+    ? (local.board_questions ?? []).filter((q) => {
+        const inc = incomingQByBoard.get(q.board_id);
+        if (!inc) return false;
+        return (
+          inc.parent_board_id !== q.parent_board_id ||
+          inc.kind !== q.kind ||
+          inc.status !== q.status ||
+          inc.reason !== q.reason ||
+          inc.x !== q.x ||
+          inc.y !== q.y ||
+          inc.w !== q.w ||
+          inc.h !== q.h ||
+          inc.archived_at !== q.archived_at ||
+          inc.archive_reason !== q.archive_reason ||
+          inc.archive_path !== q.archive_path
+        );
+      })
+    : [];
+  const incomingRelKeys = new Set(
+    (pkg.question_relations ?? []).map((r) => `${r.board_a}:${r.board_b}:${r.relation_type}`),
+  );
+  const lostRelations = (local.question_relations ?? []).filter((r) =>
+    hasRelationsPkg
+      ? !incomingRelKeys.has(`${r.board_a}:${r.board_b}:${r.relation_type}`)
+      : !incomingBoards.has(r.board_a) || !incomingBoards.has(r.board_b),
+  );
   if (
     lostBoards.length +
       lostNotes.length +
@@ -438,7 +473,10 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
       changedLitItems.length +
       lostLitCols.length +
       lostLitCits.length +
-      lostLitPlacements.length >
+      lostLitPlacements.length +
+      lostQuestions.length +
+      changedQuestions.length +
+      lostRelations.length >
     0
   ) {
     const shownBoards = lostBoards
@@ -458,9 +496,13 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
       lostLitItems.length + changedLitItems.length + lostLitCols.length + lostLitCits.length + lostLitPlacements.length > 0
         ? `、文獻遺失 ${lostLitItems.length} 份、文獻變更 ${changedLitItems.length} 份、收藏夾 ${lostLitCols.length} 個、文獻引用 ${lostLitCits.length} 筆、白板文獻節點 ${lostLitPlacements.length} 個`
         : "";
+    const qNote =
+      lostQuestions.length + changedQuestions.length + lostRelations.length > 0
+        ? `、問題白板結構遺失 ${lostQuestions.length} 個、問題白板變更 ${changedQuestions.length} 個、問題關聯 ${lostRelations.length} 條`
+        : "";
     const proceedStructures = window.confirm(
       "此 iPad 上有電腦備份沒有或與備份不同的項目，繼續覆蓋會永久刪除或覆寫它們：\n" +
-        `白板／草稿 ${lostBoards.length} 個、便利貼 ${lostNotes.length} 張、分組框 ${lostGroups.length} 個、日誌 ${lostStreams.length} 則、心智圖節點 ${lostMindNodes.length} 個、自由分支格 ${lostSketchNodes.length} 個、自由連線 ${lostSketchEdges.length} 條、白板圖片 ${lostImages.length} 張、圖片連線 ${lostImageLinks.length} 條${changedImgNote}${litNote}\n` +
+        `白板／草稿 ${lostBoards.length} 個、便利貼 ${lostNotes.length} 張、分組框 ${lostGroups.length} 個、日誌 ${lostStreams.length} 則、心智圖節點 ${lostMindNodes.length} 個、自由分支格 ${lostSketchNodes.length} 個、自由連線 ${lostSketchEdges.length} 條、白板圖片 ${lostImages.length} 張、圖片連線 ${lostImageLinks.length} 條${changedImgNote}${litNote}${qNote}\n` +
         (shownBoards ? shownBoards + "\n" : "") +
         (shownStreams ? shownStreams + "\n" : "") +
         (shownLits ? shownLits + "\n" : "") +
@@ -793,7 +835,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
           "此檔案為「篩選變更差異封包」（僅含部分卡片），不可用於完整覆蓋還原！請改用「📂 合併匯入…」或選取完整備份檔。",
         );
       }
-      const srcLabel = parsed.source_device === "ipad" ? "iPad / 網頁版（不含電腦端日誌與問題白板；差異合併不含白板圖片與文獻庫）" : (parsed.source_device || "電腦版");
+      const srcLabel = parsed.source_device === "ipad" ? "iPad / 網頁版（不含電腦端日誌；差異合併不含白板圖片、文獻庫與問題白板）" : (parsed.source_device || "電腦版");
       const timeLabel = formatSyncTime(parsed.exported_at);
       if (
         !window.confirm(

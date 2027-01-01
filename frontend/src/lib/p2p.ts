@@ -720,13 +720,19 @@ export async function uploadPcBackupToCloud(
       const localBoardImages = pkg.board_images?.length ?? 0;
       const cloudLit = existingPkg.literature?.items?.length ?? 0;
       const localLit = pkg.literature?.items?.length ?? 0;
+      const cloudQuestions = existingPkg.board_questions?.length ?? 0;
+      const localQuestions = pkg.board_questions?.length ?? 0;
+      const cloudQuestionRels = existingPkg.question_relations?.length ?? 0;
+      const localQuestionRels = pkg.question_relations?.length ?? 0;
       const isShrinking =
         (localCards === 0 && cloudCards > 0) ||
         localCards < cloudCards ||
         localStreams < cloudStreams ||
         localMindNodes < cloudMindNodes ||
         localBoardImages < cloudBoardImages ||
-        localLit < cloudLit;
+        localLit < cloudLit ||
+        localQuestions < cloudQuestions ||
+        localQuestionRels < cloudQuestionRels;
       if (isShrinking) {
         const emptyWarn = localCards === 0 && cloudCards > 0 ? "【高風險：目前本機卡片數為 0！】\n" : "";
         const ok = window.confirm(
@@ -735,7 +741,9 @@ export async function uploadPcBackupToCloud(
             `・日誌：雲端 ${cloudStreams} 則 → 本機 ${localStreams} 則\n` +
             `・心智圖節點：雲端 ${cloudMindNodes} 個 → 本機 ${localMindNodes} 個\n` +
             `・白板圖片：雲端 ${cloudBoardImages} 張 → 本機 ${localBoardImages} 張\n` +
-            `・文獻：雲端 ${cloudLit} 份 → 本機 ${localLit} 份\n\n` +
+            `・文獻：雲端 ${cloudLit} 份 → 本機 ${localLit} 份\n` +
+            `・問題白板：雲端 ${cloudQuestions} 個 → 本機 ${localQuestions} 個\n` +
+            `・問題關聯：雲端 ${cloudQuestionRels} 條 → 本機 ${localQuestionRels} 條\n\n` +
             "若你是剛換電腦或剛重灌，請改從雲端還原備份，而非上傳。\n確定要用目前本機資料覆蓋雲端備份嗎？",
         );
         if (!ok) {
@@ -906,13 +914,23 @@ export function sendP2PPackage(
           const droppedBoardImages = (prevPkg.board_images ?? []).filter((im) => !nextBoardImgIds.has(im.id));
           const nextLitIds = new Set((pkg.literature?.items ?? []).map((it) => it.id));
           const droppedLit = (prevPkg.literature?.items ?? []).filter((it) => !nextLitIds.has(it.id));
+          const nextQuestionIds = new Set((pkg.board_questions ?? []).map((q) => q.board_id));
+          const droppedQuestions = (prevPkg.board_questions ?? []).filter((q) => !nextQuestionIds.has(q.board_id));
+          const nextQRelKeys = new Set(
+            (pkg.question_relations ?? []).map((r) => `${r.board_a}:${r.board_b}:${r.relation_type}`),
+          );
+          const droppedQRels = (prevPkg.question_relations ?? []).filter(
+            (r) => !nextQRelKeys.has(`${r.board_a}:${r.board_b}:${r.relation_type}`),
+          );
           if (
             dropped.length > 0 ||
             droppedStreams.length > 0 ||
             droppedMindmaps.length > 0 ||
             droppedTombstones.length > 0 ||
             droppedBoardImages.length > 0 ||
-            droppedLit.length > 0
+            droppedLit.length > 0 ||
+            droppedQuestions.length > 0 ||
+            droppedQRels.length > 0
           ) {
             const parts: string[] = [];
             if (dropped.length > 0) parts.push(`${dropped.length} 張卡片`);
@@ -921,6 +939,8 @@ export function sendP2PPackage(
             if (droppedTombstones.length > 0) parts.push(`${droppedTombstones.length} 筆刪除紀錄`);
             if (droppedBoardImages.length > 0) parts.push(`${droppedBoardImages.length} 張白板圖片`);
             if (droppedLit.length > 0) parts.push(`${droppedLit.length} 份文獻`);
+            if (droppedQuestions.length > 0) parts.push(`${droppedQuestions.length} 個問題白板`);
+            if (droppedQRels.length > 0) parts.push(`${droppedQRels.length} 條問題關聯`);
             const ok = window.confirm(
               `⚠️ 雲端上已有一份 iPad 同步檔（匯出時間：${new Date(prevPkg.exported_at).toLocaleString()}），其中包含 ${parts.join("與")}（本次未包含）。\n` +
                 "若電腦端尚未拉取該份資料，直接上傳將會覆蓋它並導致這些變更遺失。\n\n確定要覆蓋雲端檔案嗎？",

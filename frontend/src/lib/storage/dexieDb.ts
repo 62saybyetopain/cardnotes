@@ -15,6 +15,7 @@ import type {
   DailyStatus,
   DailyStreamKind,
   MindNodeType,
+  QuestionRelationType,
   SyncBoardLiteratureItem,
   SyncCardLiteratureItem,
   SyncLiteratureCollectionItem,
@@ -110,6 +111,14 @@ export interface DbLink {
   reason: string;
 }
 
+export interface DbQuestionRelation {
+  id: string;
+  board_a: string;
+  board_b: string;
+  relation_type: QuestionRelationType;
+  created_at: string;
+}
+
 export interface DbBoardImageLink {
   image_id: string;
   card_id: string;
@@ -167,6 +176,7 @@ export class CardboardDatabase extends Dexie {
   board_sketch_edges!: Table<BoardSketchEdge, string>;
   board_images!: Table<BoardImage, string>;
   board_image_links!: Table<DbBoardImageLink, [string, string]>;
+  question_relations!: Table<DbQuestionRelation, string>;
   literature!: Table<SyncLiteratureItem, string>;
   literature_collections!: Table<SyncLiteratureCollectionItem, string>;
   literature_collection_items!: Table<SyncLiteratureMemberItem, [string, string]>;
@@ -249,6 +259,10 @@ export class CardboardDatabase extends Dexie {
       literature_collection_items: "[collection_id+literature_id], collection_id, literature_id",
       card_literature: "id, [card_id+literature_id+locator], card_id, literature_id",
       board_literatures: "[board_id+literature_id], board_id, literature_id",
+    });
+    // v12：僅新增問題關聯表 question_relations（board_questions 沿用 db.boards[].question，不動既有 24 張表與 v1–v11 定義）
+    this.version(12).stores({
+      question_relations: "id, board_a, board_b, [board_a+board_b+relation_type]",
     });
   }
 }

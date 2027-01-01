@@ -849,7 +849,7 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
     if (d) saveNavHeight(d.latest);
   };
   const { boards: navBoards, onSelectBoard: navSelectBoard, onBoardsChanged: navBoardsChanged } = props;
-  const navAvailable = !!navBoards && !!navSelectBoard && !!navBoardsChanged && getPreferredDriverType() !== "dexie";
+  const navAvailable = !!navBoards && !!navSelectBoard && !!navBoardsChanged;
   const navDockOpen = navAvailable && navOpen && active;
   const navDockSize = `min(${navHeight}px, 70%)`; // 白板底緣與停靠區高度共用同一個值，兩者才會剛好銜接
   const [nodes, setNodes] = useState<AnyFlowNode[]>([]);

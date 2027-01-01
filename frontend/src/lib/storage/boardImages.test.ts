@@ -152,6 +152,7 @@ function stubDexieTables() {
   const daily_streams = createMemTable<any>((r) => r.id);
   const daily_stream_cards = createMemTable<any>((r) => (r.id ??= seq++));
   const mind_nodes = createMemTable<any>((r) => r.id);
+  const question_relations = createMemTable<any>((r) => r.id);
   const sync_tombstones = createMemTable<any>((r) => r.key);
   const media = createMemTable<any>((r) => r.id);
 
@@ -177,6 +178,7 @@ function stubDexieTables() {
     daily_streams,
     daily_stream_cards,
     mind_nodes,
+    question_relations,
     sync_tombstones,
     media,
   };

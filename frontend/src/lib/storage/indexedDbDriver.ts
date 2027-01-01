@@ -6,8 +6,12 @@ import { ApiError } from "../../api";
 import { LEGACY_FORCE_HYPOTHESIS, LEGACY_RELATION_MAP } from "../relations";
 import type {
   ActivityRequestContext,
+  ArchivedQuestion,
   BoardCard,
+  BoardChildrenMode,
+  BoardContents,
   BoardData,
+  BoardDeletePreview,
   BoardGroup,
   BoardImage,
   BoardImageLink,
@@ -16,6 +20,7 @@ import type {
   BoardLiterature,
   BoardNote,
   BoardQuestion,
+  BoardQuestionNode,
   BoardSketchBranchResult,
   BoardSketchEdge,
   BoardSketchNode,
@@ -53,6 +58,11 @@ import type {
   MindNodeRefStatus,
   MindNodeSyncItem,
   MindNodeType,
+  QuestionPage,
+  QuestionPageSelf,
+  QuestionRelation,
+  QuestionRelationEdge,
+  QuestionRelationType,
   RelationPattern,
   RelationPatternCreate,
   RelationPatternPatch,
@@ -80,7 +90,12 @@ import type {
   TagsResponse,
   TombstoneEntityType,
 } from "../../types";
-import { SKETCH_DEFAULT_H, SKETCH_DEFAULT_W, SKETCH_JUNCTION_SIZE } from "../../types";
+import {
+  QUESTION_DIRECTED_RELATIONS,
+  SKETCH_DEFAULT_H,
+  SKETCH_DEFAULT_W,
+  SKETCH_JUNCTION_SIZE,
+} from "../../types";
 import {
   collectOverwriteReferencedMediaIds,
   resolveBoardImagesForOverwrite,
@@ -100,7 +115,23 @@ import {
   validateLiteratureFields,
   type FullSyncLiteratureBundle,
 } from "./literatureHelpers";
-import { db, type DbBoardCard, type DbCard, type DbDailyStream, type DbMindNode } from "./dexieDb";
+import {
+  QUESTION_DEFAULT_H,
+  QUESTION_DEFAULT_W,
+  QUESTION_FIRST_POS,
+  QUESTION_NEW_GAP,
+  QUESTION_PROMOTE_GAP,
+  assertNoQuestionCycleOnMove,
+  computeQuestionAncestors,
+  computeQuestionDescendants,
+  computeQuestionPathNames,
+  normalizeQuestionRelationEndpoints,
+  resolveQuestionsAndRelationsForOverwrite,
+  validateBoardQuestionFields,
+  type BoardQuestionSyncItem,
+  type QuestionRelationSyncItem,
+} from "./questionHelpers";
+import { db, type DbBoard, type DbBoardCard, type DbCard, type DbDailyStream, type DbMindNode } from "./dexieDb";
 import type { StorageDriver } from "./driver";
 
 function utcNow(): string {
@@ -1049,13 +1080,72 @@ export class IndexedDbDriver implements StorageDriver {
     return { removed: true };
   }
 
-  // ---- 白板（降級為卡片冊與成員名單） ----
+  // ---- 白板與問題白板（對齊後端 boards.py） ----
+  private async assertWritableBoard(
+    board_id: string,
+    archivedMsg = "這塊問題已封存，只能查看；要再使用請先永久刪除",
+  ): Promise<DbBoard> {
+    const b = await db.boards.get(board_id);
+    if (!b) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+    if (b.question?.archived_at) {
+      throw new ApiError("INVALID_STATE", archivedMsg, 409, { board_id });
+    }
+    return b;
+  }
+
+  private async computeBoardContents(board_id: string): Promise<BoardContents> {
+    const [cards, literatures, notes, groups, images, mind_nodes, sketch_nodes, sketch_edges] = await Promise.all([
+      db.board_cards.where("board_id").equals(board_id).count(),
+      db.board_literatures.where("board_id").equals(board_id).count(),
+      db.board_notes.where("board_id").equals(board_id).count(),
+      db.board_groups.where("board_id").equals(board_id).count(),
+      db.board_images.where("board_id").equals(board_id).count(),
+      db.mind_nodes.where("board_id").equals(board_id).count(),
+      db.board_sketch_nodes.where("board_id").equals(board_id).count(),
+      db.board_sketch_edges.where("board_id").equals(board_id).count(),
+    ]);
+    return { cards, literatures, notes, groups, images, mind_nodes, sketch_nodes, sketch_edges };
+  }
+
+  private async buildQuestionNodes(allBoards: ReadonlyArray<DbBoard>, parentId: string): Promise<BoardQuestionNode[]> {
+    const direct = allBoards
+      .filter((b) => b.question && b.question.parent_board_id === parentId && !b.question.archived_at)
+      .sort((a, b) => a.question!.created_at.localeCompare(b.question!.created_at) || a.id.localeCompare(b.id));
+    const nodes: BoardQuestionNode[] = [];
+    for (const b of direct) {
+      const q = b.question!;
+      const [child_count, card_count, literature_count, note_count] = await Promise.all([
+        Promise.resolve(
+          allBoards.filter((c) => c.question && c.question.parent_board_id === b.id && !c.question.archived_at).length,
+        ),
+        db.board_cards.where("board_id").equals(b.id).count(),
+        db.board_literatures.where("board_id").equals(b.id).count(),
+        db.board_notes.where("board_id").equals(b.id).count(),
+      ]);
+      nodes.push({
+        board_id: b.id,
+        name: b.name,
+        kind: q.kind,
+        status: q.status,
+        reason: q.reason ?? "",
+        x: q.x,
+        y: q.y,
+        w: q.w,
+        h: q.h,
+        child_count,
+        card_count,
+        literature_count,
+        note_count,
+        item_count: card_count + literature_count + note_count,
+      });
+    }
+    return nodes;
+  }
+
   async listBoards(): Promise<{ boards: BoardSummary[] }> {
     const rawBoards = await db.boards.toArray();
     const boards: BoardSummary[] = [];
     for (const b of rawBoards) {
-      // 已封存的問題不列出（與電腦端 list_boards 一致）；留著會讓封存的白板重新出現在側欄
-      if (b.question?.archived_at) continue;
       const card_count = await db.board_cards.where("board_id").equals(b.id).count();
       const sketch_node_count = await db.board_sketch_nodes.where("board_id").equals(b.id).count();
       const sketch_edge_count = await db.board_sketch_edges.where("board_id").equals(b.id).count();
@@ -1087,7 +1177,24 @@ export class IndexedDbDriver implements StorageDriver {
     return { id, name: name.trim() };
   }
 
-  async deleteBoard(id: string): Promise<{ deleted: boolean }> {
+  async deleteBoard(
+    id: string,
+    opts?: { children?: BoardChildrenMode; keep_record?: boolean; reason?: string },
+  ): Promise<{ deleted: boolean; deleted_count?: number; archived_count?: number; promoted_count?: number }> {
+    const children: BoardChildrenMode = opts?.children ?? "block";
+    if (children !== "block" && children !== "subtree" && children !== "promote") {
+      throw new ApiError("VALIDATION_ERROR", `無效的子問題處理模式：${String(children)}`, 422);
+    }
+    const keepRecord = opts?.keep_record ?? false;
+    const reason = (opts?.reason ?? "").trim();
+    if (reason.length > 500) {
+      throw new ApiError("VALIDATION_ERROR", "封存原因不可超過 500 字", 422);
+    }
+
+    let deletedCount = 0;
+    let archivedCount = 0;
+    let promotedCount = 0;
+
     await db.transaction(
       "rw",
       [
@@ -1101,49 +1208,518 @@ export class IndexedDbDriver implements StorageDriver {
         db.board_sketch_nodes,
         db.board_sketch_edges,
         db.mind_nodes,
+        db.question_relations,
         db.sync_tombstones,
       ],
       async () => {
-        const childCount = await db.boards.filter((b) => b.question?.parent_board_id === id).count();
-        if (childCount > 0) {
+        const allBoards = await db.boards.toArray();
+        const boardsById = new Map(allBoards.map((b) => [b.id, b]));
+        const target = boardsById.get(id);
+        if (!target) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id: id });
+
+        const q = target.question ?? null;
+        const isArchived = q !== null && q.archived_at !== null;
+        const desc = computeQuestionDescendants(allBoards, id);
+        const direct = desc.filter((d) => d.depth === 1);
+
+        if (desc.length > 0 && children === "block") {
           throw new ApiError(
             "IN_USE",
-            `這塊白板底下還有 ${childCount} 個子問題白板，請改於電腦端刪除或封存，避免產生孤兒白板`,
+            `這塊白板底下還有 ${desc.length} 個問題白板，請先處理它們`,
             409,
-            { board_id: id, child_count: childCount },
+            { children: direct.map((d) => ({ id: d.id, name: d.name })), descendant_count: desc.length },
           );
         }
-        const board = await db.boards.get(id);
-        if (board) {
-          await db.mind_nodes
-            .where("ref_id")
-            .equals(id)
-            .modify((n) => {
-              if (n.type === "board") n.ref_title_snapshot = board.name;
+        if (children === "promote") {
+          if (q === null) {
+            throw new ApiError("VALIDATION_ERROR", "一般白板沒有上一層，無法把子問題提升一級", 422);
+          }
+          if (isArchived) {
+            throw new ApiError("INVALID_STATE", "已封存的問題不能提升子問題", 409, { board_id: id });
+          }
+          if (direct.length === 0) {
+            throw new ApiError("VALIDATION_ERROR", "沒有子問題可以提升", 422);
+          }
+        }
+        if (keepRecord) {
+          if (isArchived) {
+            throw new ApiError("INVALID_STATE", "這個問題已經封存，只能永久刪除", 409, { board_id: id });
+          }
+          if (q === null && !(children === "subtree" && desc.length > 0)) {
+            throw new ApiError("VALIDATION_ERROR", "這次刪除沒有任何問題白板，沒有紀錄可保留", 422);
+          }
+        } else if (reason) {
+          throw new ApiError("VALIDATION_ERROR", "沒有保留紀錄時不需要填刪除原因", 422);
+        }
+
+        const now = utcNow();
+        const parentId = q ? q.parent_board_id : null;
+        const subtreeIds = children === "subtree" ? desc.map((d) => d.id) : [];
+
+        if (children === "promote" && q !== null) {
+          const kids = allBoards
+            .filter((b) => b.question?.parent_board_id === id)
+            .sort((a, b) => a.question!.created_at.localeCompare(b.question!.created_at) || a.id.localeCompare(b.id));
+          let nextX = q.x;
+          for (const kid of kids) {
+            const kq = kid.question!;
+            await db.boards.update(kid.id, {
+              question: { ...kq, parent_board_id: parentId, x: nextX, y: q.y },
+              updated_at: now,
             });
+            nextX += kq.w + QUESTION_PROMOTE_GAP;
+            promotedCount++;
+          }
         }
-        await db.boards.delete(id);
-        await db.board_cards.where("board_id").equals(id).delete();
-        await db.board_groups.where("board_id").equals(id).delete();
-        await db.board_notes.where("board_id").equals(id).delete();
-        const boardImgs = await db.board_images.where("board_id").equals(id).toArray();
-        if (boardImgs.length > 0) {
-          await db.board_image_links.where("image_id").anyOf(boardImgs.map((im) => im.id)).delete();
+
+        let archivedIds: string[] = [];
+        let deleteIds: string[];
+        if (keepRecord) {
+          const roots = q !== null ? [id] : direct.map((d) => d.id);
+          archivedIds = [...(q !== null ? [id] : []), ...subtreeIds];
+          // 路徑快照必須在清空母白板連結之前取得
+          const paths = new Map<string, string>();
+          for (const rid of roots) {
+            paths.set(rid, computeQuestionPathNames(boardsById, rid));
+          }
+          const rootSet = new Set(roots);
+          for (const aid of archivedIds) {
+            const ab = boardsById.get(aid);
+            if (!ab?.question) continue;
+            await db.boards.update(aid, {
+              question: {
+                ...ab.question,
+                archived_at: now,
+                ...(rootSet.has(aid)
+                  ? { parent_board_id: null, archive_reason: reason, archive_path: paths.get(aid)! }
+                  : {}),
+              },
+              updated_at: now,
+            });
+          }
+          deleteIds = q !== null ? [] : [id];
+        } else {
+          deleteIds = [id, ...subtreeIds];
         }
-        await db.board_images.where("board_id").equals(id).delete();
-        await db.board_literatures.where("board_id").equals(id).delete();
-        await db.board_sketch_nodes.where("board_id").equals(id).delete();
-        await db.board_sketch_edges.where("board_id").equals(id).delete();
-        await db.mind_nodes.where("board_id").equals(id).delete();
-        await recordTombstone("board", id, board?.name ?? "");
+        archivedCount = archivedIds.length;
+        deletedCount = deleteIds.length;
+
+        if (deleteIds.length > 0) {
+          const deleteIdSet = new Set(deleteIds);
+          const delMindIds = new Set<string>();
+          for (const did of deleteIds) {
+            const bname = boardsById.get(did)?.name ?? "";
+            await db.mind_nodes
+              .where("ref_id")
+              .equals(did)
+              .modify((n) => {
+                if (n.type === "board") n.ref_title_snapshot = bname;
+              });
+            const mns = await db.mind_nodes.where("board_id").equals(did).toArray();
+            for (const mn of mns) delMindIds.add(mn.id);
+          }
+          if (delMindIds.size > 0) {
+            await db.mind_nodes
+              .filter((n) => n.parent_id !== null && delMindIds.has(n.parent_id) && !deleteIdSet.has(n.board_id))
+              .modify((n) => {
+                n.parent_id = null;
+              });
+          }
+          for (const did of deleteIds) {
+            await db.board_cards.where("board_id").equals(did).delete();
+            await db.board_groups.where("board_id").equals(did).delete();
+            await db.board_notes.where("board_id").equals(did).delete();
+            const boardImgs = await db.board_images.where("board_id").equals(did).toArray();
+            if (boardImgs.length > 0) {
+              await db.board_image_links.where("image_id").anyOf(boardImgs.map((im) => im.id)).delete();
+            }
+            await db.board_images.where("board_id").equals(did).delete();
+            await db.board_literatures.where("board_id").equals(did).delete();
+            await db.board_sketch_nodes.where("board_id").equals(did).delete();
+            await db.board_sketch_edges.where("board_id").equals(did).delete();
+            await db.mind_nodes.where("board_id").equals(did).delete();
+          }
+          await db.question_relations
+            .filter((r) => deleteIdSet.has(r.board_a) || deleteIdSet.has(r.board_b))
+            .delete();
+          await db.boards.bulkDelete(deleteIds);
+          for (const did of deleteIds) {
+            await recordTombstone("board", did, boardsById.get(did)?.name ?? "", now);
+          }
+        }
+        if (parentId !== null) {
+          await db.boards.update(parentId, { updated_at: now });
+        }
       },
     );
-    return { deleted: true };
+    return {
+      deleted: true,
+      deleted_count: deletedCount,
+      archived_count: archivedCount,
+      promoted_count: promotedCount,
+    };
+  }
+
+  async boardDeletePreview(id: string): Promise<BoardDeletePreview> {
+    const allBoards = await db.boards.toArray();
+    const board = allBoards.find((b) => b.id === id);
+    if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id: id });
+    const q = board.question ?? null;
+    const desc = computeQuestionDescendants(allBoards, id);
+    const contents = await this.computeBoardContents(id);
+    const descendants: BoardDeletePreview["descendants"] = [];
+    for (const d of desc) {
+      descendants.push({
+        ...d,
+        contents: await this.computeBoardContents(d.id),
+      });
+    }
+    return {
+      id,
+      name: board.name,
+      is_question: q !== null,
+      archived: q !== null && q.archived_at !== null,
+      contents,
+      descendants,
+    };
+  }
+
+  async createBoardQuestion(
+    parent_board_id: string,
+    body: { name: string; kind?: BoardQuestion["kind"]; reason?: string; x: number; y: number; w?: number; h?: number },
+  ): Promise<BoardSummary> {
+    const name = body.name.trim();
+    if (!name) throw new ApiError("VALIDATION_ERROR", "問題名稱不可為空", 422);
+    const kind = body.kind ?? "question";
+    const reason = body.reason ?? "";
+    const w = body.w ?? QUESTION_DEFAULT_W;
+    const h = body.h ?? QUESTION_DEFAULT_H;
+    const qid = newId();
+    const now = utcNow();
+    const question: BoardQuestion = {
+      parent_board_id,
+      kind,
+      status: "open",
+      reason,
+      x: body.x,
+      y: body.y,
+      w,
+      h,
+      archived_at: null,
+      archive_reason: "",
+      archive_path: "",
+      created_at: now,
+    };
+    validateBoardQuestionFields({ board_id: qid, ...question });
+    await db.transaction("rw", [db.boards], async () => {
+      await this.assertWritableBoard(parent_board_id, "已封存的問題不能再拆出新問題");
+      await db.boards.add({
+        id: qid,
+        name,
+        kind: "board",
+        mindmap_title: "",
+        created_at: now,
+        updated_at: now,
+        question,
+      });
+      await db.boards.update(parent_board_id, { updated_at: now });
+    });
+    return { id: qid, name, card_count: 0, question };
+  }
+
+  async patchBoardQuestion(
+    board_id: string,
+    patch: {
+      kind?: BoardQuestion["kind"];
+      status?: BoardQuestion["status"];
+      reason?: string;
+      x?: number;
+      y?: number;
+      w?: number;
+      h?: number;
+    },
+  ): Promise<BoardQuestion> {
+    let next!: BoardQuestion;
+    await db.transaction("rw", [db.boards], async () => {
+      const board = await db.boards.get(board_id);
+      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      const cur = board.question ?? null;
+      if (!cur) throw new ApiError("NOT_FOUND", "這塊白板不是問題白板", 404, { board_id });
+      if (cur.archived_at !== null) {
+        throw new ApiError("INVALID_STATE", "已封存的問題不能修改", 409, { board_id });
+      }
+      next = {
+        ...cur,
+        kind: patch.kind !== undefined ? patch.kind : cur.kind,
+        status: patch.status !== undefined ? patch.status : cur.status,
+        reason: patch.reason !== undefined ? patch.reason : cur.reason,
+        x: patch.x !== undefined ? patch.x : cur.x,
+        y: patch.y !== undefined ? patch.y : cur.y,
+        w: patch.w !== undefined ? patch.w : cur.w,
+        h: patch.h !== undefined ? patch.h : cur.h,
+      };
+      validateBoardQuestionFields({ board_id, ...next });
+      const now = utcNow();
+      await db.boards.update(board_id, { question: next, updated_at: now });
+      if (next.parent_board_id !== null) {
+        await db.boards.update(next.parent_board_id, { updated_at: now });
+      }
+    });
+    return next;
+  }
+
+  async listArchivedQuestions(): Promise<{ questions: ArchivedQuestion[] }> {
+    const allBoards = await db.boards.toArray();
+    const roots = allBoards
+      .filter((b) => b.question && b.question.archived_at !== null && b.question.parent_board_id === null)
+      .sort((a, b) => b.question!.archived_at!.localeCompare(a.question!.archived_at!) || a.id.localeCompare(b.id));
+    const questions: ArchivedQuestion[] = [];
+    for (const r of roots) {
+      questions.push({
+        id: r.id,
+        name: r.name,
+        question: r.question!,
+        contents: await this.computeBoardContents(r.id),
+        descendant_count: computeQuestionDescendants(allBoards, r.id).length,
+      });
+    }
+    return { questions };
+  }
+
+  async boardQuestionPage(id: string): Promise<QuestionPage> {
+    const allBoards = await db.boards.toArray();
+    const boardsById = new Map(allBoards.map((b) => [b.id, b]));
+    const board = boardsById.get(id);
+    if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id: id });
+    const path = computeQuestionAncestors(boardsById, id);
+    const children = await this.buildQuestionNodes(allBoards, id);
+    const contents = await this.computeBoardContents(id);
+    const itemCount = contents.cards + contents.literatures + contents.notes;
+    const q = board.question ?? null;
+    const self: QuestionPageSelf = q
+      ? {
+          board_id: board.id,
+          name: board.name,
+          kind: q.kind,
+          status: q.status,
+          reason: q.reason ?? "",
+          x: q.x,
+          y: q.y,
+          w: q.w,
+          h: q.h,
+          child_count: children.length,
+          card_count: contents.cards,
+          literature_count: contents.literatures,
+          note_count: contents.notes,
+          item_count: itemCount,
+        }
+      : {
+          board_id: board.id,
+          name: board.name,
+          kind: null,
+          status: null,
+          reason: null,
+          x: null,
+          y: null,
+          w: null,
+          h: null,
+          child_count: children.length,
+          card_count: contents.cards,
+          literature_count: contents.literatures,
+          note_count: contents.notes,
+          item_count: itemCount,
+        };
+    return {
+      self,
+      children,
+      path,
+      archived: q !== null && q.archived_at !== null,
+    };
+  }
+
+  async moveBoardQuestion(
+    board_id: string,
+    new_parent_board_id: string | null,
+  ): Promise<{ moved: boolean; board_id: string; parent_board_id: string | null; x: number | null; y: number | null }> {
+    return await db.transaction("rw", [db.boards], async () => {
+      const src = await this.assertWritableBoard(board_id, "已封存的問題不能移動");
+      const row = src.question ?? null;
+      const now = utcNow();
+
+      if (new_parent_board_id === null) {
+        if (row === null) {
+          return { moved: false, board_id, parent_board_id: null, x: null, y: null };
+        }
+        const oldParentId = row.parent_board_id;
+        await db.boards.update(board_id, { question: null, updated_at: now });
+        if (oldParentId !== null) {
+          await db.boards.update(oldParentId, { updated_at: now });
+        }
+        return { moved: true, board_id, parent_board_id: null, x: null, y: null };
+      }
+
+      await this.assertWritableBoard(new_parent_board_id, "不能移到已封存的問題底下");
+      const allBoards = await db.boards.toArray();
+      assertNoQuestionCycleOnMove(allBoards, board_id, new_parent_board_id);
+
+      const oldParentId = row?.parent_board_id ?? null;
+      if (oldParentId === new_parent_board_id && row !== null) {
+        return { moved: false, board_id, parent_board_id: new_parent_board_id, x: row.x, y: row.y };
+      }
+
+      const siblings = allBoards
+        .filter((b) => b.question && b.question.parent_board_id === new_parent_board_id && !b.question.archived_at)
+        .sort(
+          (a, b) =>
+            b.question!.x + b.question!.w - (a.question!.x + a.question!.w) ||
+            a.question!.created_at.localeCompare(b.question!.created_at) ||
+            a.id.localeCompare(b.id),
+        );
+      const last = siblings[0]?.question;
+      const x = last ? last.x + last.w + QUESTION_NEW_GAP : QUESTION_FIRST_POS;
+      const y = last ? last.y : QUESTION_FIRST_POS;
+
+      const nextQuestion: BoardQuestion = row
+        ? { ...row, parent_board_id: new_parent_board_id, x, y }
+        : {
+            parent_board_id: new_parent_board_id,
+            kind: "question",
+            status: "open",
+            reason: "",
+            x,
+            y,
+            w: QUESTION_DEFAULT_W,
+            h: QUESTION_DEFAULT_H,
+            archived_at: null,
+            archive_reason: "",
+            archive_path: "",
+            created_at: now,
+          };
+      await db.boards.update(board_id, { question: nextQuestion, updated_at: now });
+      if (oldParentId !== null) await db.boards.update(oldParentId, { updated_at: now });
+      if (new_parent_board_id !== oldParentId) await db.boards.update(new_parent_board_id, { updated_at: now });
+      return { moved: true, board_id, parent_board_id: new_parent_board_id, x, y };
+    });
+  }
+
+  private async putQuestionRelationInTx(
+    sourceBoardId: string,
+    targetBoardId: string,
+    relationType: QuestionRelationType,
+  ): Promise<{ id: string; existed: boolean }> {
+    const [a, b] = normalizeQuestionRelationEndpoints(sourceBoardId, targetBoardId, relationType);
+    for (const bid of [a, b]) {
+      await this.assertWritableBoard(bid, "已封存的問題不能建立新的關聯");
+    }
+    const existing = await db.question_relations
+      .where("board_a")
+      .equals(a)
+      .filter((r) => r.board_b === b && r.relation_type === relationType)
+      .first();
+    if (existing) return { id: existing.id, existed: true };
+    const id = newId();
+    await db.question_relations.add({
+      id,
+      board_a: a,
+      board_b: b,
+      relation_type: relationType,
+      created_at: utcNow(),
+    });
+    return { id, existed: false };
+  }
+
+  async listQuestionRelations(board_id: string): Promise<{ relations: QuestionRelation[] }> {
+    const board = await db.boards.get(board_id);
+    if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+    const allBoards = await db.boards.toArray();
+    const boardsById = new Map(allBoards.map((b) => [b.id, b]));
+    const rows = (await db.question_relations.toArray())
+      .filter((r) => r.board_a === board_id || r.board_b === board_id)
+      .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+    const relations: QuestionRelation[] = [];
+    for (const r of rows) {
+      const otherId = r.board_a === board_id ? r.board_b : r.board_a;
+      const other = boardsById.get(otherId);
+      if (!other) continue;
+      relations.push({
+        id: r.id,
+        other_board_id: otherId,
+        other_name: other.name,
+        relation_type: r.relation_type,
+        direction: QUESTION_DIRECTED_RELATIONS.has(r.relation_type)
+          ? r.board_a === board_id
+            ? "outgoing"
+            : "incoming"
+          : "symmetric",
+        archived: Boolean(other.question?.archived_at),
+      });
+    }
+    return { relations };
+  }
+
+  async createQuestionRelation(body: {
+    source_board_id: string;
+    target_board_id: string;
+    relation_type: QuestionRelationType;
+  }): Promise<{ id: string; existed: boolean }> {
+    return await db.transaction("rw", [db.boards, db.question_relations], async () => {
+      return await this.putQuestionRelationInTx(body.source_board_id, body.target_board_id, body.relation_type);
+    });
+  }
+
+  async deleteQuestionRelation(id: string): Promise<{ deleted: boolean }> {
+    return await db.transaction("rw", [db.question_relations], async () => {
+      const row = await db.question_relations.get(id);
+      if (!row) throw new ApiError("NOT_FOUND", "這筆關聯不存在", 404, { relation_id: id });
+      await db.question_relations.delete(id);
+      return { deleted: true };
+    });
+  }
+
+  async listAllQuestionRelations(): Promise<{ relations: QuestionRelationEdge[] }> {
+    const rows = (await db.question_relations.toArray()).sort(
+      (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
+    );
+    return {
+      relations: rows.map((r) => ({
+        id: r.id,
+        board_a: r.board_a,
+        board_b: r.board_b,
+        relation_type: r.relation_type,
+      })),
+    };
+  }
+
+  async createQuestionRelationsBatch(body: {
+    source_board_id: string;
+    target_board_ids: string[];
+    relation_type: QuestionRelationType;
+  }): Promise<{ results: { target_board_id: string; id: string; existed: boolean }[] }> {
+    const targets = Array.from(new Set(body.target_board_ids));
+    if (targets.length < 1 || targets.length > 100) {
+      throw new ApiError("VALIDATION_ERROR", "批次建立關聯的目標數量須介於 1 到 100 筆之間", 422);
+    }
+    return await db.transaction("rw", [db.boards, db.question_relations], async () => {
+      for (const tid of targets) {
+        const [a, b] = normalizeQuestionRelationEndpoints(body.source_board_id, tid, body.relation_type);
+        for (const bid of [a, b]) {
+          await this.assertWritableBoard(bid, "已封存的問題不能建立新的關聯");
+        }
+      }
+      const results: { target_board_id: string; id: string; existed: boolean }[] = [];
+      for (const tid of targets) {
+        const res = await this.putQuestionRelationInTx(body.source_board_id, tid, body.relation_type);
+        results.push({ target_board_id: tid, id: res.id, existed: res.existed });
+      }
+      return { results };
+    });
   }
 
   async getBoard(id: string): Promise<BoardData> {
-    const b = await db.boards.get(id);
+    const allBoards = await db.boards.toArray();
+    const b = allBoards.find((x) => x.id === id);
     if (!b) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id: id });
+    const questions = await this.buildQuestionNodes(allBoards, id);
     const bcs = await db.board_cards.where("board_id").equals(id).toArray();
     const cards: BoardCard[] = [];
     const cardIdSet = new Set<string>();
@@ -1220,6 +1796,8 @@ export class IndexedDbDriver implements StorageDriver {
       name: b.name,
       kind: b.kind ?? "board",
       mindmap_title: b.mindmap_title ?? "",
+      question: b.question ?? null,
+      questions,
       cards,
       links,
       groups,
@@ -1233,18 +1811,15 @@ export class IndexedDbDriver implements StorageDriver {
   }
 
   async addToBoard(board_id: string, card_id: string, x = 100, y = 100): Promise<Omit<BoardCard, "title" | "body" | "updated_at">> {
-    const b = await db.boards.get(board_id);
-    if (!b) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
-    const c = await db.cards.get(card_id);
-    if (!c) throw new ApiError("NOT_FOUND", "卡片不存在", 404, { card_id });
-
-    const exists = await db.board_cards.where({ board_id, card_id }).first();
-    if (exists) {
-      throw new ApiError("CARD_ALREADY_ON_BOARD", "這張卡片已經在這塊白板上", 409, { card_id });
-    }
-
     const row: DbBoardCard = { board_id, card_id, x, y, w: 280, h: null, z: 0 };
-    await db.transaction("rw", [db.board_cards, db.cards, db.sync_tombstones], async () => {
+    await db.transaction("rw", [db.boards, db.board_cards, db.cards, db.sync_tombstones], async () => {
+      await this.assertWritableBoard(board_id);
+      const c = await db.cards.get(card_id);
+      if (!c) throw new ApiError("NOT_FOUND", "卡片不存在", 404, { card_id });
+      const exists = await db.board_cards.where({ board_id, card_id }).first();
+      if (exists) {
+        throw new ApiError("CARD_ALREADY_ON_BOARD", "這張卡片已經在這塊白板上", 409, { card_id });
+      }
       await db.board_cards.add(row);
       await db.cards.update(card_id, { updated_at: utcNow() });
       await clearTombstone("board_card", `${board_id}|${card_id}`);
@@ -1254,18 +1829,21 @@ export class IndexedDbDriver implements StorageDriver {
 
   async patchBoardCards(board_id: string, items: { card_id: string; x: number; y: number; w?: number; h?: number | null }[]): Promise<{ updated: number }> {
     const now = utcNow();
-    for (const item of items) {
-      const match = await db.board_cards.where({ board_id, card_id: item.card_id }).first();
-      if (match && match.id !== undefined) {
-        await db.board_cards.update(match.id, {
-          x: item.x,
-          y: item.y,
-          w: item.w !== undefined ? item.w : match.w,
-          h: item.h !== undefined ? item.h : match.h,
-        });
-        await db.cards.update(item.card_id, { updated_at: now });
+    await db.transaction("rw", [db.boards, db.board_cards, db.cards], async () => {
+      await this.assertWritableBoard(board_id);
+      for (const item of items) {
+        const match = await db.board_cards.where({ board_id, card_id: item.card_id }).first();
+        if (match && match.id !== undefined) {
+          await db.board_cards.update(match.id, {
+            x: item.x,
+            y: item.y,
+            w: item.w !== undefined ? item.w : match.w,
+            h: item.h !== undefined ? item.h : match.h,
+          });
+          await db.cards.update(item.card_id, { updated_at: now });
+        }
       }
-    }
+    });
     return { updated: items.length };
   }
 
@@ -1274,6 +1852,7 @@ export class IndexedDbDriver implements StorageDriver {
       "rw",
       [db.boards, db.cards, db.board_cards, db.board_images, db.board_image_links, db.board_sketch_edges, db.sync_tombstones],
       async () => {
+        await this.assertWritableBoard(board_id);
         const cnt = await db.board_cards.where({ board_id, card_id }).delete();
         const boardImgs = await db.board_images.where("board_id").equals(board_id).toArray();
         if (boardImgs.length > 0) {
@@ -1316,6 +1895,7 @@ export class IndexedDbDriver implements StorageDriver {
       created_at: now,
     };
     await db.transaction("rw", [db.board_groups, db.boards], async () => {
+      await this.assertWritableBoard(board_id);
       await db.board_groups.add(g);
       await db.boards.update(board_id, { updated_at: now });
     });
@@ -1326,10 +1906,14 @@ export class IndexedDbDriver implements StorageDriver {
     const now = utcNow();
     let result!: BoardGroup;
     await db.transaction("rw", [db.board_groups, db.boards], async () => {
+      const cur = await db.board_groups.get(group_id);
+      if (!cur) throw new ApiError("NOT_FOUND", "分組框不存在", 404);
+      const bid = cur.board_id || board_id;
+      await this.assertWritableBoard(bid);
       await db.board_groups.update(group_id, patch);
       const updated = await db.board_groups.get(group_id);
       if (!updated) throw new ApiError("NOT_FOUND", "分組框不存在", 404);
-      await db.boards.update(updated.board_id || board_id, { updated_at: now });
+      await db.boards.update(bid, { updated_at: now });
       result = updated;
     });
     return result;
@@ -1340,6 +1924,7 @@ export class IndexedDbDriver implements StorageDriver {
     await db.transaction("rw", [db.board_groups, db.board_sketch_edges, db.boards], async () => {
       const cur = await db.board_groups.get(group_id);
       const bid = cur?.board_id || board_id;
+      await this.assertWritableBoard(bid);
       await db.board_groups.delete(group_id);
       await db.board_sketch_edges
         .where("board_id")
@@ -1356,8 +1941,6 @@ export class IndexedDbDriver implements StorageDriver {
     board_id: string,
     body: { text?: string; x: number; y: number; w?: number; h?: number; color?: string },
   ): Promise<BoardNote> {
-    const b = await db.boards.get(board_id);
-    if (!b) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
     const now = utcNow();
     const n: BoardNote = {
       id: newId(),
@@ -1371,6 +1954,7 @@ export class IndexedDbDriver implements StorageDriver {
       created_at: now,
     };
     await db.transaction("rw", [db.board_notes, db.boards], async () => {
+      await this.assertWritableBoard(board_id);
       await db.board_notes.add(n);
       await db.boards.update(board_id, { updated_at: now });
     });
@@ -1385,6 +1969,7 @@ export class IndexedDbDriver implements StorageDriver {
     const now = utcNow();
     let result!: BoardNote;
     await db.transaction("rw", [db.board_notes, db.boards], async () => {
+      await this.assertWritableBoard(board_id);
       const cur = await db.board_notes.get(note_id);
       if (!cur || cur.board_id !== board_id) throw new ApiError("NOT_FOUND", "便利貼不存在", 404, { note_id });
       const next: BoardNote = {
@@ -1406,6 +1991,7 @@ export class IndexedDbDriver implements StorageDriver {
   async deleteBoardNote(board_id: string, note_id: string): Promise<{ deleted: boolean }> {
     const now = utcNow();
     await db.transaction("rw", [db.board_notes, db.boards], async () => {
+      await this.assertWritableBoard(board_id);
       const cur = await db.board_notes.get(note_id);
       if (!cur || cur.board_id !== board_id) throw new ApiError("NOT_FOUND", "便利貼不存在", 404, { note_id });
       await db.board_notes.delete(note_id);
@@ -1447,8 +2033,7 @@ export class IndexedDbDriver implements StorageDriver {
     const now = utcNow();
     let created!: BoardSketchNode;
     await db.transaction("rw", [db.boards, db.board_sketch_nodes], async () => {
-      const b = await db.boards.get(board_id);
-      if (!b) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      await this.assertWritableBoard(board_id);
       created = {
         id: newId(),
         board_id,
@@ -1476,6 +2061,7 @@ export class IndexedDbDriver implements StorageDriver {
   ): Promise<{ updated: number }> {
     const now = utcNow();
     await db.transaction("rw", [db.boards, db.board_sketch_nodes], async () => {
+      await this.assertWritableBoard(board_id);
       for (const item of items) {
         const cur = await db.board_sketch_nodes.get(item.id);
         if (!cur || cur.board_id !== board_id) throw new ApiError("NOT_FOUND", "分支格不存在", 404, { node_id: item.id });
@@ -1510,6 +2096,7 @@ export class IndexedDbDriver implements StorageDriver {
     const now = utcNow();
     let next!: BoardSketchNode;
     await db.transaction("rw", [db.boards, db.board_sketch_nodes], async () => {
+      await this.assertWritableBoard(board_id);
       const cur = await db.board_sketch_nodes.get(node_id);
       if (!cur || cur.board_id !== board_id) throw new ApiError("NOT_FOUND", "分支格不存在", 404, { node_id });
       next = {
@@ -1534,6 +2121,7 @@ export class IndexedDbDriver implements StorageDriver {
   async deleteBoardSketchNode(board_id: string, node_id: string): Promise<{ deleted: boolean }> {
     const now = utcNow();
     await db.transaction("rw", [db.boards, db.board_sketch_nodes, db.board_sketch_edges], async () => {
+      await this.assertWritableBoard(board_id);
       const cur = await db.board_sketch_nodes.get(node_id);
       if (!cur || cur.board_id !== board_id) throw new ApiError("NOT_FOUND", "分支格不存在", 404, { node_id });
       await db.board_sketch_nodes.delete(node_id);
@@ -1570,8 +2158,7 @@ export class IndexedDbDriver implements StorageDriver {
       "rw",
       [db.boards, db.board_sketch_nodes, db.board_sketch_edges, db.board_cards, db.board_groups],
       async () => {
-        const b = await db.boards.get(board_id);
-        if (!b) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+        await this.assertWritableBoard(board_id);
         await this.assertSketchEndpointDexie(board_id, body.source_kind, body.source_id);
         await this.assertSketchEndpointDexie(board_id, body.target_kind, body.target_id);
         const existing = await db.board_sketch_edges
@@ -1630,6 +2217,7 @@ export class IndexedDbDriver implements StorageDriver {
       "rw",
       [db.boards, db.board_sketch_nodes, db.board_sketch_edges, db.board_cards, db.board_groups],
       async () => {
+        await this.assertWritableBoard(board_id);
         const cur = await db.board_sketch_edges.get(edge_id);
         if (!cur || cur.board_id !== board_id) throw new ApiError("NOT_FOUND", "視覺連線不存在", 404, { edge_id });
         const sk = patch.source_kind ?? cur.source_kind;
@@ -1664,6 +2252,7 @@ export class IndexedDbDriver implements StorageDriver {
   async deleteBoardSketchEdge(board_id: string, edge_id: string): Promise<{ deleted: boolean }> {
     const now = utcNow();
     await db.transaction("rw", [db.boards, db.board_sketch_edges], async () => {
+      await this.assertWritableBoard(board_id);
       const cur = await db.board_sketch_edges.get(edge_id);
       if (!cur || cur.board_id !== board_id) throw new ApiError("NOT_FOUND", "視覺連線不存在", 404, { edge_id });
       await db.board_sketch_edges.delete(edge_id);
@@ -1692,6 +2281,7 @@ export class IndexedDbDriver implements StorageDriver {
     const now = utcNow();
     let res!: BoardSketchBranchResult;
     await db.transaction("rw", [db.boards, db.board_sketch_nodes, db.board_sketch_edges], async () => {
+      await this.assertWritableBoard(board_id);
       const orig = await db.board_sketch_edges.get(edge_id);
       if (!orig || orig.board_id !== board_id) throw new ApiError("NOT_FOUND", "視覺連線不存在", 404, { edge_id });
       const jHalf = SKETCH_JUNCTION_SIZE / 2;
@@ -1796,8 +2386,7 @@ export class IndexedDbDriver implements StorageDriver {
       "rw",
       [db.boards, db.board_sketch_nodes, db.board_sketch_edges, db.board_cards, db.board_groups],
       async () => {
-        const b = await db.boards.get(board_id);
-        if (!b) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+        await this.assertWritableBoard(board_id);
         const tempToReal = new Map<string, string>();
         for (const n of body.nodes) {
           const nid = newId();
@@ -1871,8 +2460,7 @@ export class IndexedDbDriver implements StorageDriver {
         db.sync_tombstones,
       ],
       async () => {
-        const src = await db.boards.get(board_id);
-        if (!src) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+        const src = await this.assertWritableBoard(board_id);
         if (body.mode === "promote") {
           await db.boards.update(board_id, { kind: "board", updated_at: now });
           res = {
@@ -1891,8 +2479,7 @@ export class IndexedDbDriver implements StorageDriver {
         const targetId = body.target_board_id;
         if (!targetId) throw new ApiError("VALIDATION_ERROR", "轉入白板時必須指定目標白板", 422);
         if (targetId === board_id) throw new ApiError("VALIDATION_ERROR", "目標白板不可與來源草稿相同", 422);
-        const target = await db.boards.get(targetId);
-        if (!target) throw new ApiError("NOT_FOUND", "目標白板不存在", 404, { board_id: targetId });
+        await this.assertWritableBoard(targetId);
 
         const targetBoxes = [
           ...(await db.board_cards.where("board_id").equals(targetId).toArray()).map((c) => ({ x: c.x, y: c.y, h: c.h ?? 140 })),
@@ -2064,6 +2651,36 @@ export class IndexedDbDriver implements StorageDriver {
       deleted_at: t.deleted_at,
       label_snapshot: t.label_snapshot,
     }));
+    const board_questions: BoardQuestionSyncItem[] = rawBoards
+      .filter((b) => b.question != null)
+      .sort((a, b) => a.question!.created_at.localeCompare(b.question!.created_at) || a.id.localeCompare(b.id))
+      .map((b) => {
+        const q = b.question!;
+        return {
+          board_id: b.id,
+          parent_board_id: q.parent_board_id ?? null,
+          kind: q.kind,
+          status: q.status,
+          reason: q.reason ?? "",
+          x: q.x,
+          y: q.y,
+          w: q.w,
+          h: q.h,
+          archived_at: q.archived_at ?? null,
+          archive_reason: q.archive_reason ?? "",
+          archive_path: q.archive_path ?? "",
+          created_at: q.created_at,
+        };
+      });
+    const question_relations: QuestionRelationSyncItem[] = (await db.question_relations.toArray())
+      .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
+      .map((r) => ({
+        id: r.id,
+        board_a: r.board_a,
+        board_b: r.board_b,
+        relation_type: r.relation_type,
+        created_at: r.created_at,
+      }));
     const literature: SyncLiteratureBundle = {
       items: (await db.literature.toArray()).sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)),
       collections: (await db.literature_collections.toArray()).sort((a, b) => a.name.localeCompare(b.name)),
@@ -2083,6 +2700,8 @@ export class IndexedDbDriver implements StorageDriver {
       boards,
       board_cards,
       board_groups,
+      board_questions,
+      question_relations,
       board_notes,
       board_images,
       board_image_links,
@@ -2158,6 +2777,7 @@ export class IndexedDbDriver implements StorageDriver {
         db.daily_streams,
         db.daily_stream_cards,
         db.mind_nodes,
+        db.question_relations,
         db.sync_tombstones,
         db.media,
       ],
@@ -2220,15 +2840,23 @@ export class IndexedDbDriver implements StorageDriver {
           (await db.board_cards.toArray()).map((bc) => [`${bc.board_id}:${bc.card_id}`, bc.z] as [string, number]),
         );
 
-        // 問題白板的母子結構：封包有 board_questions 就用封包的；沒帶（iPad 封包、舊備份）時沿用本機的，
-        // 不然覆蓋一次就會讓所有子白板變回一般白板。必須在 boards.clear() 之前留下
-        const questionByBoard = new Map<string, BoardQuestion>(
-          Array.isArray(pkg.board_questions)
-            ? pkg.board_questions.map(({ board_id, ...q }) => [board_id, q] as [string, BoardQuestion])
-            : prevBoards
-                .filter((b) => b.question)
-                .map((b) => [b.id, b.question as BoardQuestion] as [string, BoardQuestion]),
-        );
+        // 問題白板的母子結構與問題關聯：在清空任何資料表之前完成外鍵、不變量、對稱正規化與防循環驗證
+        const keptQuestions: BoardQuestionSyncItem[] =
+          pkg.board_questions === undefined
+            ? prevBoards
+                .filter((b) => b.question != null)
+                .map((b) => ({ board_id: b.id, ...(b.question as BoardQuestion) }))
+            : [];
+        const keptRelations: QuestionRelationSyncItem[] =
+          pkg.question_relations === undefined ? await db.question_relations.toArray() : [];
+        const resolvedQR = resolveQuestionsAndRelationsForOverwrite({
+          incomingQuestions: pkg.board_questions,
+          incomingRelations: pkg.question_relations,
+          keptQuestions,
+          keptRelations,
+          importedBoardIds: previewBoardIds,
+          fallbackNow: utcNow,
+        });
 
         // 1. 清空本地全部資料表
         await db.cards.clear();
@@ -2252,6 +2880,7 @@ export class IndexedDbDriver implements StorageDriver {
         await db.daily_streams.clear();
         await db.daily_stream_cards.clear();
         await db.mind_nodes.clear();
+        await db.question_relations.clear();
         await db.sync_tombstones.clear();
 
         // 2. 依拓撲順序重灌標籤與別名（同時正規化舊版 domain -> location）
@@ -2346,7 +2975,7 @@ export class IndexedDbDriver implements StorageDriver {
                 : (keptMindmapTitle.get(boardMeta.id) ?? ""),
             created_at: boardMeta.created_at || utcNow(),
             updated_at: boardMeta.updated_at || utcNow(),
-            question: questionByBoard.get(boardMeta.id) ?? null,
+            question: resolvedQR.questionByBoard.get(boardMeta.id) ?? null,
           });
           importedBoardIds.add(boardMeta.id);
         }
@@ -2502,6 +3131,11 @@ export class IndexedDbDriver implements StorageDriver {
         if (resolvedLit.citations.length > 0) await db.card_literature.bulkPut(resolvedLit.citations);
         if (resolvedLit.board_placements.length > 0) {
           await db.board_literatures.bulkPut(resolvedLit.board_placements);
+        }
+
+        // 8.45 問題關聯：已在清空前完成對稱正規化、外鍵驗證與缺席保留修剪
+        if (resolvedQR.relations.length > 0) {
+          await db.question_relations.bulkPut(resolvedQR.relations);
         }
 
         // 8.5 日誌：封包有帶就整批寫入；沒帶就沿用本機資料並修剪已不存在的卡片參照
@@ -4438,8 +5072,7 @@ export class IndexedDbDriver implements StorageDriver {
       throw new ApiError("VALIDATION_ERROR", "文獻高度必須為大於 0 的有限數值", 422);
     }
     return await db.transaction("rw", [db.boards, db.literature, db.board_literatures], async () => {
-      const board = await db.boards.get(board_id);
-      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      await this.assertWritableBoard(board_id);
       const lit = await db.literature.get(body.literature_id);
       if (!lit) throw new ApiError("NOT_FOUND", "文獻不存在", 404, { literature_id: body.literature_id });
       const existing = await db.board_literatures.get([board_id, body.literature_id]);
@@ -4479,8 +5112,7 @@ export class IndexedDbDriver implements StorageDriver {
       throw new ApiError("VALIDATION_ERROR", "文獻高度 h 必須為大於 0 的有限數值", 422);
     }
     return await db.transaction("rw", [db.boards, db.literature, db.board_literatures], async () => {
-      const board = await db.boards.get(board_id);
-      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      await this.assertWritableBoard(board_id);
       const row = await db.board_literatures.get([board_id, literature_id]);
       if (!row) throw new ApiError("NOT_FOUND", "這份文獻不在這塊白板上", 404, { literature_id });
       const updated: SyncBoardLiteratureItem = {
@@ -4498,8 +5130,7 @@ export class IndexedDbDriver implements StorageDriver {
 
   async removeLiteratureFromBoard(board_id: string, literature_id: string): Promise<{ removed: boolean }> {
     return await db.transaction("rw", [db.boards, db.board_literatures], async () => {
-      const board = await db.boards.get(board_id);
-      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      await this.assertWritableBoard(board_id);
       const row = await db.board_literatures.get([board_id, literature_id]);
       if (!row) throw new ApiError("NOT_FOUND", "這份文獻不在這塊白板上", 404, { literature_id });
       await db.board_literatures.delete([board_id, literature_id]);
@@ -4516,8 +5147,7 @@ export class IndexedDbDriver implements StorageDriver {
     validateFiniteCoord(body.x, body.y);
     validatePositiveDimension(body.w, body.h);
     return await db.transaction("rw", [db.boards, db.media, db.board_images], async () => {
-      const board = await db.boards.get(board_id);
-      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      await this.assertWritableBoard(board_id);
       const media =
         (await db.media.get(body.media_id)) ??
         (body.media_id !== body.media_id.toLowerCase() ? await db.media.get(body.media_id.toLowerCase()) : undefined);
@@ -4572,8 +5202,7 @@ export class IndexedDbDriver implements StorageDriver {
     }
     validateCropPatch(patch);
     return await db.transaction("rw", [db.boards, db.board_images], async () => {
-      const board = await db.boards.get(board_id);
-      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      await this.assertWritableBoard(board_id);
       const row = await db.board_images.get(image_id);
       if (!row || row.board_id !== board_id) {
         throw new ApiError("NOT_FOUND", "圖片不存在", 404, { image_id });
@@ -4599,8 +5228,7 @@ export class IndexedDbDriver implements StorageDriver {
 
   async deleteBoardImage(board_id: string, image_id: string): Promise<{ deleted: boolean }> {
     await db.transaction("rw", [db.boards, db.board_images, db.board_image_links], async () => {
-      const board = await db.boards.get(board_id);
-      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      await this.assertWritableBoard(board_id);
       const row = await db.board_images.get(image_id);
       if (!row || row.board_id !== board_id) {
         throw new ApiError("NOT_FOUND", "圖片不存在", 404, { image_id });
@@ -4618,8 +5246,7 @@ export class IndexedDbDriver implements StorageDriver {
     card_id: string,
   ): Promise<{ existed: boolean }> {
     return await db.transaction("rw", [db.boards, db.board_images, db.board_cards, db.board_image_links], async () => {
-      const board = await db.boards.get(board_id);
-      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      await this.assertWritableBoard(board_id);
       const img = await db.board_images.get(image_id);
       if (!img || img.board_id !== board_id) {
         throw new ApiError("NOT_FOUND", "圖片不在這塊白板上", 404, { image_id });
@@ -4643,8 +5270,7 @@ export class IndexedDbDriver implements StorageDriver {
     card_id: string,
   ): Promise<{ deleted: boolean }> {
     await db.transaction("rw", [db.boards, db.board_images, db.board_image_links], async () => {
-      const board = await db.boards.get(board_id);
-      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      await this.assertWritableBoard(board_id);
       const img = await db.board_images.get(image_id);
       if (!img || img.board_id !== board_id) {
         throw new ApiError("NOT_FOUND", "這條圖片連線不存在", 404, { image_id, card_id });
