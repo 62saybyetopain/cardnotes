@@ -601,7 +601,7 @@ function SketchWarehouseCanvasInner({
           }
         }, 40);
       })
-      .catch((e) => report(e, "載入自由心智圖失敗"))
+      .catch((e) => report(e, "載入想法草稿失敗"))
       .finally(() => {
         if (alive) setLoading(false);
       });
@@ -972,7 +972,7 @@ function SketchWarehouseCanvasInner({
     <div className="sketch-canvas-shell">
       <div className="sketch-canvas-bar">
         <button type="button" onClick={onBack}>
-          ← 返回倉庫
+          ← 返回列表
         </button>
         <span className="sketch-canvas-title">
           <span className={`facet-badge${board.kind === "sketch" ? " green" : ""}`}>
@@ -1076,19 +1076,19 @@ export function SketchWarehouseView({
   const activeBoard = activeId ? boards.find((b) => b.id === activeId) ?? null : null;
 
   const createDraft = async () => {
-    const name = window.prompt("輸入新自由心智圖草稿名稱", "頭腦風暴草稿");
+    const name = window.prompt("輸入新想法草稿名稱", "想法草稿");
     if (!name?.trim()) return;
     try {
       const created = await api.createBoard(name.trim(), "sketch");
       await onBoardsChanged();
       setActiveId(created.id);
     } catch (e) {
-      report(e, "新建自由心智圖草稿失敗");
+      report(e, "新建想法草稿失敗");
     }
   };
 
   const renameDraft = async (b: BoardSummary) => {
-    const name = window.prompt("重新命名自由心智圖草稿", b.name);
+    const name = window.prompt("重新命名想法草稿", b.name);
     if (!name?.trim() || name.trim() === b.name) return;
     try {
       await api.renameBoard(b.id, name.trim());
@@ -1131,14 +1131,14 @@ export function SketchWarehouseView({
       <div className="sketch-warehouse-scroll">
         <div className="sketch-warehouse-header">
           <div>
-            <h2>自由心智圖倉庫</h2>
+            <h2>想法草稿</h2>
             <p className="muted" style={{ margin: 0, fontSize: 13 }}>
               建立可同步回電腦端白板的頭腦風暴草稿；白板既有正式卡片若被連線接上，會以超連結膠囊呈現。
             </p>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <button type="button" className="primary" onClick={() => void createDraft()}>
-              + 新建自由心智圖
+              + 新建想法草稿
             </button>
             <button type="button" onClick={onToggleRight} title={rightOpen ? "收合右側面板" : "展開右側面板"}>
               {rightOpen ? "▶" : "◀"}
@@ -1148,13 +1148,13 @@ export function SketchWarehouseView({
 
         <section className="sketch-warehouse-section">
           <div className="sketch-warehouse-section-head">
-            <h3>獨立草稿（網頁新建）</h3>
+            <h3>獨立草稿</h3>
             <span className="muted" style={{ fontSize: 12 }}>
               {drafts.length} 份
             </span>
           </div>
           {drafts.length === 0 ? (
-            <div className="empty">尚無獨立草稿。點右上角「+ 新建自由心智圖」開始發想！</div>
+            <div className="empty">尚無獨立草稿。點右上角「+ 新建想法草稿」開始發想！</div>
           ) : (
             <div className="sketch-warehouse-grid">
               {drafts.map((d) => (
@@ -1182,7 +1182,7 @@ export function SketchWarehouseView({
 
         <section className="sketch-warehouse-section">
           <div className="sketch-warehouse-section-head">
-            <h3>白板中的自由心智圖</h3>
+            <h3>白板中的想法草稿</h3>
             <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, cursor: "pointer" }}>
               <input
                 type="checkbox"
@@ -1208,7 +1208,7 @@ export function SketchWarehouseView({
                   </div>
                   <div className="sketch-warehouse-card-actions">
                     <button type="button" className="primary" onClick={() => setActiveId(b.id)}>
-                      編輯自由心智圖
+                      編輯想法草稿
                     </button>
                   </div>
                 </div>

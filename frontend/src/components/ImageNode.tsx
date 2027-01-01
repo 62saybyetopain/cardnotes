@@ -1,7 +1,8 @@
 // @depends-on ./Board.tsx（nodeTypes.boardImage；節點 id 一律 "img:<image_id>"；data.w／h 必須與節點 width／height 同值）
 // @depends-on ../types.ts::BoardImage（裁切是相對原圖的 0–1 比例；w／h 是裁切後的顯示大小，長寬比必須等於裁切區域的長寬比）
 // @depends-on ../styles.css（.img-node／.img-frame／.img-toolbar／.img-crop-*）
-// @depends-on backend media.py（圖檔網址，見 mediaSrc 的 assumption）
+// @depends-on ../lib/mediaSource.ts（openLocalMedia：Dexie 模式先讀 db.media，缺少則從 Drive 懶下載）
+// @depends-on backend media.py（HTTP 模式圖檔網址，見 mediaSrc 的 assumption）
 import {
   Handle,
   NodeResizer,
@@ -12,6 +13,8 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { openLocalMedia } from "../lib/mediaSource";
+import { getPreferredDriverType } from "../lib/storage";
 
 export const IMAGE_MAX_SIDE = 480; // 貼上時預設顯示的最長邊（不放大）
 const CROP_MIN_PX = 24; // 裁切框最小邊長（畫布座標）
@@ -103,14 +106,61 @@ function applyDrag(s: CropRect, dir: Dir, dx: number, dy: number, minW: number, 
 
 export function ImageNode({ data, selected }: NodeProps<ImageFlowNode>) {
   const zoom = useStore((s) => s.transform[2]);
+  const isDexie = getPreferredDriverType() === "dexie";
   const [cropping, setCropping] = useState(false);
   const [draft, setDraft] = useState<CropRect>({ x: data.cropX, y: data.cropY, w: data.cropW, h: data.cropH });
+  const [src, setSrc] = useState<string | null>(() => (isDexie ? null : mediaSrc(data.mediaId)));
   const [broken, setBroken] = useState(false);
+  const [missing, setMissing] = useState(false);
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const savingRef = useRef(false);
   const reportedRef = useRef(false);
-  const src = mediaSrc(data.mediaId);
+  const reportRef = useRef(data.report);
+  reportRef.current = data.report;
+
+  useEffect(() => {
+    setBroken(false);
+    setMissing(false);
+    reportedRef.current = false;
+    if (!isDexie) {
+      setSrc(mediaSrc(data.mediaId));
+      return;
+    }
+    let alive = true;
+    let revoke: (() => void) | null = null;
+    setSrc(null);
+    openLocalMedia(data.mediaId)
+      .then((opened) => {
+        if (!alive) {
+          opened?.revoke();
+          return;
+        }
+        if (!opened) {
+          setMissing(true);
+          setBroken(true);
+          if (!reportedRef.current) {
+            reportedRef.current = true;
+            reportRef.current(new Error(`找不到圖檔（media:${data.mediaId.slice(0, 8)}）`), "圖片遺失");
+          }
+          return;
+        }
+        revoke = opened.revoke;
+        setSrc(opened.src);
+      })
+      .catch((err) => {
+        if (!alive) return;
+        setBroken(true);
+        if (!reportedRef.current) {
+          reportedRef.current = true;
+          reportRef.current(err, "圖片載入失敗");
+        }
+      });
+    return () => {
+      alive = false;
+      revoke?.();
+    };
+  }, [data.mediaId, isDexie]);
 
   const isCropped = data.cropX > EPS || data.cropY > EPS || data.cropW < 1 - EPS || data.cropH < 1 - EPS;
   // 以百分比繪製：縮放拖曳中節點尺寸即時改變，圖片跟著縮放，不依賴尚未存檔的 data.w／h
@@ -125,10 +175,11 @@ export function ImageNode({ data, selected }: NodeProps<ImageFlowNode>) {
   const fullH = data.h / data.cropH;
 
   useEffect(() => {
-    if (!selected) setCropping(false); // 取消選取＝放棄未確認的裁切
-  }, [selected]);
+    if (!selected || !src) setCropping(false); // 取消選取或圖片尚未就緒＝放棄未確認的裁切
+  }, [selected, src]);
 
   const startCrop = () => {
+    if (!src) return;
     setDraft({ x: data.cropX, y: data.cropY, w: data.cropW, h: data.cropH });
     setCropping(true);
   };
@@ -187,7 +238,10 @@ export function ImageNode({ data, selected }: NodeProps<ImageFlowNode>) {
     setBroken(true);
     if (!reportedRef.current) {
       reportedRef.current = true;
-      data.report(new Error(`無法載入圖檔（media:${data.mediaId.slice(0, 8)}，網址 ${src}）`), "圖片載入失敗");
+      reportRef.current(
+        new Error(`無法載入圖檔（media:${data.mediaId.slice(0, 8)}，網址 ${src ?? "(未解析)"}）`),
+        "圖片載入失敗",
+      );
     }
   };
 
@@ -207,14 +261,16 @@ export function ImageNode({ data, selected }: NodeProps<ImageFlowNode>) {
       {!cropping && (
         <div className="img-frame">
           {broken ? (
-            <div className="img-broken">圖片載入失敗</div>
-          ) : (
+            <div className="img-broken">{missing ? "圖片遺失" : "圖片載入失敗"}</div>
+          ) : src ? (
             <img src={src} alt="" draggable={false} style={imgStyle} onError={onImgError} />
+          ) : (
+            <div className="img-broken">載入中…</div>
           )}
         </div>
       )}
 
-      {cropping && (
+      {cropping && src && (
         <div
           className="img-crop-layer nodrag nopan nowheel"
           style={{
@@ -253,7 +309,7 @@ export function ImageNode({ data, selected }: NodeProps<ImageFlowNode>) {
       {!cropping && (
         <NodeToolbar position={Position.Top} offset={10}>
           <div className="img-toolbar nodrag nopan">
-            <button type="button" onClick={startCrop} title="裁切圖片（可隨時還原）">
+            <button type="button" onClick={startCrop} disabled={!src} title="裁切圖片（可隨時還原）">
               裁切
             </button>
             {isCropped && (

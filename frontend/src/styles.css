@@ -1134,7 +1134,10 @@ summary .add { float: right; border: 0; background: transparent; }
 .lit-read { padding: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); user-select: text; }
 
 /* 心智圖獨立畫布與網頁／iPad 總覽（MindMap.tsx / MindMapOverview.tsx） */
-.center-topbar[data-view="mindmap"] > .icon-btn.primary { display: none; }
+.center-topbar[data-view="mindmap"] > .icon-btn.primary,
+.center-topbar[data-view="mindmap"] > .toggle-right,
+.center-topbar[data-view="sketch"] > .icon-btn.primary,
+.center-topbar[data-view="sketch"] > .toggle-right { display: none; }
 .mindmap-wrap { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg); overflow: hidden; outline: none; }
 .mindmap-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 12px; z-index: 6; flex-shrink: 0; }
 .mindmap-tool-group { display: inline-flex; align-items: center; gap: 4px; }

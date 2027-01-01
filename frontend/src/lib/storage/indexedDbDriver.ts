@@ -9,6 +9,8 @@ import type {
   BoardCard,
   BoardData,
   BoardGroup,
+  BoardImage,
+  BoardImageLink,
   BoardKind,
   BoardLink,
   BoardNote,
@@ -69,6 +71,16 @@ import type {
   TombstoneEntityType,
 } from "../../types";
 import { SKETCH_DEFAULT_H, SKETCH_DEFAULT_W, SKETCH_JUNCTION_SIZE } from "../../types";
+import {
+  collectOverwriteReferencedMediaIds,
+  resolveBoardImagesForOverwrite,
+  resolveUploadMime,
+  validateBoardImagesPackagePair,
+  validateCropPatch,
+  validateCropRect,
+  validateFiniteCoord,
+  validatePositiveDimension,
+} from "./boardImageHelpers";
 import { db, type DbBoardCard, type DbCard, type DbDailyStream, type DbMindNode } from "./dexieDb";
 import type { StorageDriver } from "./driver";
 
@@ -517,6 +529,7 @@ export class IndexedDbDriver implements StorageDriver {
         db.card_tags,
         db.links,
         db.board_cards,
+        db.board_image_links,
         db.daily_stream_cards,
         db.daily_streams,
         db.mind_nodes,
@@ -537,6 +550,7 @@ export class IndexedDbDriver implements StorageDriver {
         await db.card_tags.where("card_id").equals(id).delete();
         await db.links.filter((l) => l.source_id === id || l.target_id === id).delete();
         await db.board_cards.where("card_id").equals(id).delete();
+        await db.board_image_links.where("card_id").equals(id).delete();
         await db.board_sketch_edges
           .filter((e) => (e.source_kind === "card" && e.source_id === id) || (e.target_kind === "card" && e.target_id === id))
           .delete();
@@ -1060,6 +1074,8 @@ export class IndexedDbDriver implements StorageDriver {
         db.board_cards,
         db.board_groups,
         db.board_notes,
+        db.board_images,
+        db.board_image_links,
         db.board_sketch_nodes,
         db.board_sketch_edges,
         db.mind_nodes,
@@ -1088,6 +1104,11 @@ export class IndexedDbDriver implements StorageDriver {
         await db.board_cards.where("board_id").equals(id).delete();
         await db.board_groups.where("board_id").equals(id).delete();
         await db.board_notes.where("board_id").equals(id).delete();
+        const boardImgs = await db.board_images.where("board_id").equals(id).toArray();
+        if (boardImgs.length > 0) {
+          await db.board_image_links.where("image_id").anyOf(boardImgs.map((im) => im.id)).delete();
+        }
+        await db.board_images.where("board_id").equals(id).delete();
         await db.board_sketch_nodes.where("board_id").equals(id).delete();
         await db.board_sketch_edges.where("board_id").equals(id).delete();
         await db.mind_nodes.where("board_id").equals(id).delete();
@@ -1141,6 +1162,16 @@ export class IndexedDbDriver implements StorageDriver {
 
     const groups = await db.board_groups.where("board_id").equals(id).toArray();
     const notes = await db.board_notes.where("board_id").equals(id).toArray();
+    const images = (await db.board_images.where("board_id").equals(id).toArray()).sort(
+      (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
+    );
+    const imageIds = images.map((im) => im.id);
+    const image_links: BoardImageLink[] =
+      imageIds.length > 0
+        ? (await db.board_image_links.where("image_id").anyOf(imageIds).toArray())
+            .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.image_id.localeCompare(b.image_id))
+            .map((l) => ({ image_id: l.image_id, card_id: l.card_id }))
+        : [];
     const sketch_nodes = await db.board_sketch_nodes.where("board_id").equals(id).toArray();
     const sketch_edges = await db.board_sketch_edges.where("board_id").equals(id).toArray();
     return {
@@ -1152,6 +1183,8 @@ export class IndexedDbDriver implements StorageDriver {
       links,
       groups,
       notes,
+      images,
+      image_links,
       sketch_nodes,
       sketch_edges,
     };
@@ -1197,9 +1230,18 @@ export class IndexedDbDriver implements StorageDriver {
   async removeFromBoard(board_id: string, card_id: string): Promise<{ removed: boolean }> {
     await db.transaction(
       "rw",
-      [db.boards, db.cards, db.board_cards, db.board_sketch_edges, db.sync_tombstones],
+      [db.boards, db.cards, db.board_cards, db.board_images, db.board_image_links, db.board_sketch_edges, db.sync_tombstones],
       async () => {
         const cnt = await db.board_cards.where({ board_id, card_id }).delete();
+        const boardImgs = await db.board_images.where("board_id").equals(board_id).toArray();
+        if (boardImgs.length > 0) {
+          const boardImgIds = new Set(boardImgs.map((im) => im.id));
+          await db.board_image_links
+            .where("card_id")
+            .equals(card_id)
+            .filter((l) => boardImgIds.has(l.image_id))
+            .delete();
+        }
         await db.board_sketch_edges
           .where("board_id")
           .equals(board_id)
@@ -1934,6 +1976,29 @@ export class IndexedDbDriver implements StorageDriver {
 
     const board_groups = await db.board_groups.toArray();
     const board_notes = await db.board_notes.toArray();
+    const board_images: BoardImage[] = (await db.board_images.toArray())
+      .sort((a, b) => a.board_id.localeCompare(b.board_id) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
+      .map((im) => ({
+        id: im.id,
+        board_id: im.board_id,
+        media_id: im.media_id,
+        x: im.x,
+        y: im.y,
+        w: im.w,
+        h: im.h,
+        crop_x: im.crop_x,
+        crop_y: im.crop_y,
+        crop_w: im.crop_w,
+        crop_h: im.crop_h,
+        created_at: im.created_at,
+      }));
+    const board_image_links = (await db.board_image_links.toArray())
+      .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.image_id.localeCompare(b.image_id) || a.card_id.localeCompare(b.card_id))
+      .map((l) => ({
+        image_id: l.image_id,
+        card_id: l.card_id,
+        created_at: l.created_at,
+      }));
     const board_sketch_nodes = (await db.board_sketch_nodes.toArray()).sort(
       (a, b) => a.board_id.localeCompare(b.board_id) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
     );
@@ -1970,6 +2035,8 @@ export class IndexedDbDriver implements StorageDriver {
       board_cards,
       board_groups,
       board_notes,
+      board_images,
+      board_image_links,
       board_sketch_nodes,
       board_sketch_edges,
       sketch_board_ids: rawBoards.map((b) => b.id),
@@ -2009,6 +2076,7 @@ export class IndexedDbDriver implements StorageDriver {
     if ((pkg.board_sketch_nodes === undefined) !== (pkg.board_sketch_edges === undefined)) {
       throw new ApiError("VALIDATION_ERROR", "board_sketch_nodes 與 board_sketch_edges 必須同時提供或同時省略", 422);
     }
+    const imagePkgMode = validateBoardImagesPackagePair(pkg.board_images, pkg.board_image_links);
     for (const s of pkg.daily_streams ?? []) {
       validateDailyStreamInvariants(s);
     }
@@ -2028,6 +2096,8 @@ export class IndexedDbDriver implements StorageDriver {
         db.board_cards,
         db.board_groups,
         db.board_notes,
+        db.board_images,
+        db.board_image_links,
         db.board_sketch_nodes,
         db.board_sketch_edges,
         db.daily_streams,
@@ -2039,6 +2109,26 @@ export class IndexedDbDriver implements StorageDriver {
       async () => {
         // 便利貼：封包沒帶 board_notes（舊版匯出）時，清空前先留下本機的，避免覆蓋同步悄悄刪光便利貼
         const keptNotes = Array.isArray(pkg.board_notes) ? null : await db.board_notes.toArray();
+        const keptImages = imagePkgMode === "absent" ? await db.board_images.toArray() : [];
+        const keptImageLinks = imagePkgMode === "absent" ? await db.board_image_links.toArray() : [];
+        const previewCardIds = new Set((pkg.cards ?? []).map((c) => c.id));
+        const previewBoardIds = new Set((pkg.boards ?? []).map((b) => b.id));
+        const previewBoardCardKeys = new Set(
+          (pkg.board_cards ?? [])
+            .filter((bc) => previewBoardIds.has(bc.board_id) && previewCardIds.has(bc.card_id))
+            .map((bc) => `${bc.board_id}:${bc.card_id}`),
+        );
+        // 在清空任何資料表之前完成白板圖片與連線的完整性驗證（不合法立即拋 422 回滾）
+        const resolvedBoardImages = resolveBoardImagesForOverwrite({
+          mode: imagePkgMode,
+          incomingImages: pkg.board_images,
+          incomingLinks: pkg.board_image_links,
+          keptImages,
+          keptLinks: keptImageLinks,
+          importedBoardIds: previewBoardIds,
+          importedBoardCardKeys: previewBoardCardKeys,
+          fallbackNow: utcNow,
+        });
         const keptSketchNodes = Array.isArray(pkg.board_sketch_nodes) ? null : await db.board_sketch_nodes.toArray();
         const keptSketchEdges = Array.isArray(pkg.board_sketch_edges) ? null : await db.board_sketch_edges.toArray();
         const keptMindNodes = Array.isArray(pkg.mind_nodes) ? null : await db.mind_nodes.toArray();
@@ -2079,6 +2169,8 @@ export class IndexedDbDriver implements StorageDriver {
         await db.board_cards.clear();
         await db.board_groups.clear();
         await db.board_notes.clear();
+        await db.board_images.clear();
+        await db.board_image_links.clear();
         await db.board_sketch_nodes.clear();
         await db.board_sketch_edges.clear();
         await db.daily_streams.clear();
@@ -2317,6 +2409,14 @@ export class IndexedDbDriver implements StorageDriver {
           }
         }
 
+        // 8.3 白板圖片與圖片連線：已在清空前完成成對契約、尺寸裁切與同白板連線驗證
+        if (resolvedBoardImages.images.length > 0) {
+          await db.board_images.bulkPut(resolvedBoardImages.images);
+        }
+        if (resolvedBoardImages.links.length > 0) {
+          await db.board_image_links.bulkPut(resolvedBoardImages.links);
+        }
+
         // 8.5 日誌：封包有帶就整批寫入；沒帶就沿用本機資料並修剪已不存在的卡片參照
         const importedStreamIds = new Set<string>();
         const sourceStreams = hasIncomingDaily ? (pkg.daily_streams ?? []) : keptStreams;
@@ -2370,15 +2470,12 @@ export class IndexedDbDriver implements StorageDriver {
           await recordTombstone(tb.entity_type, tb.entity_key, tb.label_snapshot, tb.deleted_at);
         }
 
-        // 9. 清理 db.media 中已不被任何覆蓋後卡片引用的孤兒媒體檔，避免 iPad 舊本機貼圖永久殘留佔用儲存空間
-        const referencedMedia = new Set<string>();
-        const mediaRe = /!\[[^\]]*\]\(media:([0-9a-fA-F-]{36})\)/g;
-        for (const c of pkg.cards ?? []) {
-          let m: RegExpExecArray | null;
-          while ((m = mediaRe.exec(c.body ?? "")) !== null) {
-            referencedMedia.add(m[1].toLowerCase());
-          }
-        }
+        // 9. 清理 db.media 中已不被任何覆蓋後資料引用的孤兒媒體檔（含卡片內文、最終生效的白板圖片、文獻內文）
+        const referencedMedia = collectOverwriteReferencedMediaIds({
+          cards: pkg.cards,
+          boardImages: resolvedBoardImages.images,
+          literatureItems: pkg.literature?.items,
+        });
         const allMediaKeys = await db.media.toCollection().primaryKeys();
         const orphanMediaKeys = allMediaKeys.filter((id) => !referencedMedia.has(id.toLowerCase()));
         if (orphanMediaKeys.length > 0) {
@@ -3306,7 +3403,7 @@ export class IndexedDbDriver implements StorageDriver {
         // 8b. 自由心智圖＋分組框＋便利貼原子合併（方案 2B／方案 B1）：不動正式 board_cards 與語意 links
         if (payload.sketch_board_ids_to_apply && payload.sketch_board_ids_to_apply.length > 0) {
           if (!Array.isArray(pkg.board_sketch_nodes) || !Array.isArray(pkg.board_sketch_edges)) {
-            throw new ApiError("VALIDATION_ERROR", "封包缺少 board_sketch_nodes／board_sketch_edges，無法套用自由心智圖更新", 422);
+            throw new ApiError("VALIDATION_ERROR", "封包缺少 board_sketch_nodes／board_sketch_edges，無法套用想法草稿更新", 422);
           }
           const pkgSnByB = new Map<string, BoardSketchNode[]>();
           for (const sn of pkg.board_sketch_nodes) {
@@ -3338,7 +3435,7 @@ export class IndexedDbDriver implements StorageDriver {
             if (seenVer === undefined) {
               throw new ApiError(
                 "VALIDATION_ERROR",
-                "套用自由心智圖更新時缺少比對當下的版本簽章，請重新拉取比對差異後再套用",
+                "套用想法草稿更新時缺少比對當下的版本簽章，請重新拉取比對差異後再套用",
                 422,
                 { board_id: bid },
               );
@@ -3357,7 +3454,7 @@ export class IndexedDbDriver implements StorageDriver {
             if (curVer !== seenVer) {
               throw new ApiError(
                 "STALE_VERSION",
-                `白板「${boardRow?.name ?? bid}」的自由心智圖／分組框／便利貼在比對差異後又被修改過，請重新拉取比對差異後再套用`,
+                `白板「${boardRow?.name ?? bid}」的想法草稿／分組框／便利貼在比對差異後又被修改過，請重新拉取比對差異後再套用`,
                 409,
                 { board_id: bid },
               );
@@ -3367,7 +3464,7 @@ export class IndexedDbDriver implements StorageDriver {
             const now = utcNow();
             if (!boardRow) {
               if (!srcB) {
-                throw new ApiError("NOT_FOUND", "封包中找不到該自由心智圖所屬的白板資訊", 404, { board_id: bid });
+                throw new ApiError("NOT_FOUND", "封包中找不到該想法草稿所屬的白板資訊", 404, { board_id: bid });
               }
               await db.boards.add({
                 id: bid,
@@ -3609,22 +3706,23 @@ export class IndexedDbDriver implements StorageDriver {
     return { applied };
   }
 
-  // 媒體存根
+  // 媒體存取（若 file.type 為空，依檔頭魔術位元組／副檔名推斷 MIME，避免後續 Drive 上傳失敗）
   async uploadMedia(file: File): Promise<MediaInfo> {
     const mid = newId();
-    const isVid = file.type.startsWith("video/");
+    const mime = await resolveUploadMime(file);
+    const kind: "image" | "video" = mime.startsWith("video/") ? "video" : "image";
     await db.media.add({
       id: mid,
-      kind: isVid ? "video" : "image",
-      mime: file.type,
+      kind,
+      mime,
       byte_size: file.size,
       data_blob: file,
       created_at: utcNow(),
     });
     return {
       id: mid,
-      kind: isVid ? "video" : "image",
-      mime: file.type,
+      kind,
+      mime,
       byte_size: file.size,
       width: null,
       height: null,
@@ -3891,25 +3989,155 @@ export class IndexedDbDriver implements StorageDriver {
     return this.literatureUnsupported();
   }
 
-  // ---- 白板圖片（僅電腦端 SQLite，不納入 Dexie 與同步封包）----
-  // assumption: 網頁／iPad 版沒有白板圖片功能（Board.tsx 在 dexie 下不註冊貼上與右鍵項目）；寫入大聲報錯
-  private imagesUnsupported(): never {
-    throw new ApiError("UNSUPPORTED_ON_DEXIE", "此功能僅電腦端可用", 400);
+  // ---- 白板圖片與圖片連線（Dexie 版，契約與驗證規則對齊後端 boards.py）----
+  async createBoardImage(
+    board_id: string,
+    body: { media_id: string; x: number; y: number; w: number; h: number },
+  ): Promise<BoardImage> {
+    validateFiniteCoord(body.x, body.y);
+    validatePositiveDimension(body.w, body.h);
+    return await db.transaction("rw", [db.boards, db.media, db.board_images], async () => {
+      const board = await db.boards.get(board_id);
+      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      const media =
+        (await db.media.get(body.media_id)) ??
+        (body.media_id !== body.media_id.toLowerCase() ? await db.media.get(body.media_id.toLowerCase()) : undefined);
+      if (!media) throw new ApiError("NOT_FOUND", "圖檔不存在於媒體庫", 404, { media_id: body.media_id });
+      if (media.kind !== "image") throw new ApiError("VALIDATION_ERROR", "只能放圖片，不能放影片", 422, { media_id: body.media_id });
+      const now = utcNow();
+      const row: BoardImage = {
+        id: newId(),
+        board_id,
+        media_id: media.id,
+        x: body.x,
+        y: body.y,
+        w: body.w,
+        h: body.h,
+        crop_x: 0,
+        crop_y: 0,
+        crop_w: 1,
+        crop_h: 1,
+        created_at: now,
+      };
+      await db.board_images.add(row);
+      await db.boards.update(board_id, { updated_at: now });
+      return row;
+    });
   }
-  async createBoardImage(): Promise<never> {
-    return this.imagesUnsupported();
+
+  async patchBoardImage(
+    board_id: string,
+    image_id: string,
+    patch: {
+      x?: number;
+      y?: number;
+      w?: number;
+      h?: number;
+      crop_x?: number;
+      crop_y?: number;
+      crop_w?: number;
+      crop_h?: number;
+    },
+  ): Promise<BoardImage> {
+    if (patch.x !== undefined && !Number.isFinite(patch.x)) {
+      throw new ApiError("VALIDATION_ERROR", "圖片座標 x 必須為有限數值", 422);
+    }
+    if (patch.y !== undefined && !Number.isFinite(patch.y)) {
+      throw new ApiError("VALIDATION_ERROR", "圖片座標 y 必須為有限數值", 422);
+    }
+    if (patch.w !== undefined && (!Number.isFinite(patch.w) || patch.w <= 0)) {
+      throw new ApiError("VALIDATION_ERROR", "圖片寬度 w 必須為大於 0 的有限數值", 422);
+    }
+    if (patch.h !== undefined && (!Number.isFinite(patch.h) || patch.h <= 0)) {
+      throw new ApiError("VALIDATION_ERROR", "圖片高度 h 必須為大於 0 的有限數值", 422);
+    }
+    validateCropPatch(patch);
+    return await db.transaction("rw", [db.boards, db.board_images], async () => {
+      const board = await db.boards.get(board_id);
+      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      const row = await db.board_images.get(image_id);
+      if (!row || row.board_id !== board_id) {
+        throw new ApiError("NOT_FOUND", "圖片不存在", 404, { image_id });
+      }
+      const updated: BoardImage = {
+        ...row,
+        x: patch.x !== undefined ? patch.x : row.x,
+        y: patch.y !== undefined ? patch.y : row.y,
+        w: patch.w !== undefined ? patch.w : row.w,
+        h: patch.h !== undefined ? patch.h : row.h,
+        crop_x: patch.crop_x !== undefined ? patch.crop_x : row.crop_x,
+        crop_y: patch.crop_y !== undefined ? patch.crop_y : row.crop_y,
+        crop_w: patch.crop_w !== undefined ? patch.crop_w : row.crop_w,
+        crop_h: patch.crop_h !== undefined ? patch.crop_h : row.crop_h,
+      };
+      validatePositiveDimension(updated.w, updated.h);
+      validateCropRect(updated);
+      await db.board_images.put(updated);
+      await db.boards.update(board_id, { updated_at: utcNow() });
+      return updated;
+    });
   }
-  async patchBoardImage(): Promise<never> {
-    return this.imagesUnsupported();
+
+  async deleteBoardImage(board_id: string, image_id: string): Promise<{ deleted: boolean }> {
+    await db.transaction("rw", [db.boards, db.board_images, db.board_image_links], async () => {
+      const board = await db.boards.get(board_id);
+      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      const row = await db.board_images.get(image_id);
+      if (!row || row.board_id !== board_id) {
+        throw new ApiError("NOT_FOUND", "圖片不存在", 404, { image_id });
+      }
+      await db.board_image_links.where("image_id").equals(image_id).delete();
+      await db.board_images.delete(image_id);
+      await db.boards.update(board_id, { updated_at: utcNow() });
+    });
+    return { deleted: true };
   }
-  async deleteBoardImage(): Promise<never> {
-    return this.imagesUnsupported();
+
+  async putBoardImageLink(
+    board_id: string,
+    image_id: string,
+    card_id: string,
+  ): Promise<{ existed: boolean }> {
+    return await db.transaction("rw", [db.boards, db.board_images, db.board_cards, db.board_image_links], async () => {
+      const board = await db.boards.get(board_id);
+      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      const img = await db.board_images.get(image_id);
+      if (!img || img.board_id !== board_id) {
+        throw new ApiError("NOT_FOUND", "圖片不在這塊白板上", 404, { image_id });
+      }
+      const onBoard = await db.board_cards.where({ board_id, card_id }).first();
+      if (!onBoard) {
+        throw new ApiError("NOT_FOUND", "卡片不在這塊白板上", 404, { card_id });
+      }
+      const existing = await db.board_image_links.get([image_id, card_id]);
+      if (existing) return { existed: true };
+      const now = utcNow();
+      await db.board_image_links.put({ image_id, card_id, created_at: now });
+      await db.boards.update(board_id, { updated_at: now });
+      return { existed: false };
+    });
   }
-  async putBoardImageLink(): Promise<never> {
-    return this.imagesUnsupported();
-  }
-  async deleteBoardImageLink(): Promise<never> {
-    return this.imagesUnsupported();
+
+  async deleteBoardImageLink(
+    board_id: string,
+    image_id: string,
+    card_id: string,
+  ): Promise<{ deleted: boolean }> {
+    await db.transaction("rw", [db.boards, db.board_images, db.board_image_links], async () => {
+      const board = await db.boards.get(board_id);
+      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      const img = await db.board_images.get(image_id);
+      if (!img || img.board_id !== board_id) {
+        throw new ApiError("NOT_FOUND", "這條圖片連線不存在", 404, { image_id, card_id });
+      }
+      const existing = await db.board_image_links.get([image_id, card_id]);
+      if (!existing) {
+        throw new ApiError("NOT_FOUND", "這條圖片連線不存在", 404, { image_id, card_id });
+      }
+      await db.board_image_links.delete([image_id, card_id]);
+      await db.boards.update(board_id, { updated_at: utcNow() });
+    });
+    return { deleted: true };
   }
 
   // ---- 今日總結與靈感日記（嚴格複製 backend daily.py 狀態機與不變量）----

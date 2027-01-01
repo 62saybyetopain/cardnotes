@@ -716,18 +716,22 @@ export async function uploadPcBackupToCloud(
       const localStreams = pkg.daily_streams?.length ?? 0;
       const cloudMindNodes = existingPkg.mind_nodes?.length ?? 0;
       const localMindNodes = pkg.mind_nodes?.length ?? 0;
+      const cloudBoardImages = existingPkg.board_images?.length ?? 0;
+      const localBoardImages = pkg.board_images?.length ?? 0;
       const isShrinking =
         (localCards === 0 && cloudCards > 0) ||
         localCards < cloudCards ||
         localStreams < cloudStreams ||
-        localMindNodes < cloudMindNodes;
+        localMindNodes < cloudMindNodes ||
+        localBoardImages < cloudBoardImages;
       if (isShrinking) {
         const emptyWarn = localCards === 0 && cloudCards > 0 ? "【高風險：目前本機卡片數為 0！】\n" : "";
         const ok = window.confirm(
           `⚠️ ${emptyWarn}雲端既有的電腦備份（${new Date(existingPkg.exported_at).toLocaleString()}）資料量多於目前本機：\n` +
             `・卡片：雲端 ${cloudCards} 張 → 本機 ${localCards} 張\n` +
             `・日誌：雲端 ${cloudStreams} 則 → 本機 ${localStreams} 則\n` +
-            `・心智圖節點：雲端 ${cloudMindNodes} 個 → 本機 ${localMindNodes} 個\n\n` +
+            `・心智圖節點：雲端 ${cloudMindNodes} 個 → 本機 ${localMindNodes} 個\n` +
+            `・白板圖片：雲端 ${cloudBoardImages} 張 → 本機 ${localBoardImages} 張\n\n` +
             "若你是剛換電腦或剛重灌，請改從雲端還原備份，而非上傳。\n確定要用目前本機資料覆蓋雲端備份嗎？",
         );
         if (!ok) {
@@ -894,17 +898,21 @@ export function sendP2PPackage(
           const droppedTombstones = (prevPkg.tombstones ?? []).filter(
             (t) => !nextTbKeys.has(`${t.entity_type}::${t.entity_key}`),
           );
+          const nextBoardImgIds = new Set((pkg.board_images ?? []).map((im) => im.id));
+          const droppedBoardImages = (prevPkg.board_images ?? []).filter((im) => !nextBoardImgIds.has(im.id));
           if (
             dropped.length > 0 ||
             droppedStreams.length > 0 ||
             droppedMindmaps.length > 0 ||
-            droppedTombstones.length > 0
+            droppedTombstones.length > 0 ||
+            droppedBoardImages.length > 0
           ) {
             const parts: string[] = [];
             if (dropped.length > 0) parts.push(`${dropped.length} 張卡片`);
             if (droppedStreams.length > 0) parts.push(`${droppedStreams.length} 則日誌`);
             if (droppedMindmaps.length > 0) parts.push(`${droppedMindmaps.length} 張心智圖`);
             if (droppedTombstones.length > 0) parts.push(`${droppedTombstones.length} 筆刪除紀錄`);
+            if (droppedBoardImages.length > 0) parts.push(`${droppedBoardImages.length} 張白板圖片`);
             const ok = window.confirm(
               `⚠️ 雲端上已有一份 iPad 同步檔（匯出時間：${new Date(prevPkg.exported_at).toLocaleString()}），其中包含 ${parts.join("與")}（本次未包含）。\n` +
                 "若電腦端尚未拉取該份資料，直接上傳將會覆蓋它並導致這些變更遺失。\n\n確定要覆蓋雲端檔案嗎？",

@@ -334,6 +334,10 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
   const hasSketchPkg = Array.isArray(pkg.board_sketch_nodes) && Array.isArray(pkg.board_sketch_edges);
   const incomingSketchNodes = new Set((pkg.board_sketch_nodes ?? []).map((sn) => sn.id));
   const incomingSketchEdges = new Set((pkg.board_sketch_edges ?? []).map((se) => se.id));
+  const hasImagesPkg = Array.isArray(pkg.board_images) && Array.isArray(pkg.board_image_links);
+  const incomingImages = new Set((pkg.board_images ?? []).map((im) => im.id));
+  const incomingImageLinks = new Set((pkg.board_image_links ?? []).map((l) => `${l.image_id}:${l.card_id}`));
+  const incomingBoardCards = new Set((pkg.board_cards ?? []).map((bc) => `${bc.board_id}:${bc.card_id}`));
   const lostBoards = local.boards.filter((b) => !incomingBoards.has(b.id));
   const lostNotes = (local.board_notes ?? []).filter((n) =>
     pkg.board_notes ? !incomingNotes.has(n.id) : !incomingBoards.has(n.board_id),
@@ -351,6 +355,38 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
   const lostSketchEdges = (local.board_sketch_edges ?? []).filter((se) =>
     hasSketchPkg ? !incomingSketchEdges.has(se.id) : !incomingBoards.has(se.board_id),
   );
+  const lostImages = (local.board_images ?? []).filter((im) =>
+    hasImagesPkg ? !incomingImages.has(im.id) : !incomingBoards.has(im.board_id),
+  );
+  const incomingImageById = new Map((pkg.board_images ?? []).map((im) => [im.id, im]));
+  const changedImages = hasImagesPkg
+    ? (local.board_images ?? []).filter((im) => {
+        const inc = incomingImageById.get(im.id);
+        if (!inc) return false;
+        return (
+          inc.board_id !== im.board_id ||
+          inc.media_id !== im.media_id ||
+          inc.x !== im.x ||
+          inc.y !== im.y ||
+          inc.w !== im.w ||
+          inc.h !== im.h ||
+          inc.crop_x !== im.crop_x ||
+          inc.crop_y !== im.crop_y ||
+          inc.crop_w !== im.crop_w ||
+          inc.crop_h !== im.crop_h
+        );
+      })
+    : [];
+  const keptLocalImgBoard = new Map(
+    (local.board_images ?? [])
+      .filter((im) => incomingBoards.has(im.board_id))
+      .map((im) => [im.id, im.board_id] as [string, string]),
+  );
+  const lostImageLinks = (local.board_image_links ?? []).filter((l) => {
+    if (hasImagesPkg) return !incomingImageLinks.has(`${l.image_id}:${l.card_id}`);
+    const bid = keptLocalImgBoard.get(l.image_id);
+    return !bid || !incomingBoardCards.has(`${bid}:${l.card_id}`);
+  });
   if (
     lostBoards.length +
       lostNotes.length +
@@ -358,20 +394,24 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
       lostStreams.length +
       lostMindNodes.length +
       lostSketchNodes.length +
-      lostSketchEdges.length >
+      lostSketchEdges.length +
+      lostImages.length +
+      changedImages.length +
+      lostImageLinks.length >
     0
   ) {
     const shownBoards = lostBoards
       .slice(0, 5)
-      .map((b) => `・${b.kind === "sketch" ? "心智圖草稿" : "白板"}：` + (b.name || "（未命名）"))
+      .map((b) => `・${b.kind === "sketch" ? "想法草稿" : "白板"}：` + (b.name || "（未命名）"))
       .join("\n");
     const shownStreams = lostStreams
       .slice(0, 5)
       .map((s) => `・日誌（${s.day}）：` + (s.title || "（無標題）"))
       .join("\n");
+    const changedImgNote = changedImages.length > 0 ? `、白板圖片變更 ${changedImages.length} 張` : "";
     const proceedStructures = window.confirm(
-      "此 iPad 上有電腦備份沒有的項目，繼續覆蓋會永久刪除它們：\n" +
-        `白板／草稿 ${lostBoards.length} 個、便利貼 ${lostNotes.length} 張、分組框 ${lostGroups.length} 個、日誌 ${lostStreams.length} 則、心智圖節點 ${lostMindNodes.length} 個、自由分支格 ${lostSketchNodes.length} 個、自由連線 ${lostSketchEdges.length} 條\n` +
+      "此 iPad 上有電腦備份沒有或與備份不同的項目，繼續覆蓋會永久刪除或覆寫它們：\n" +
+        `白板／草稿 ${lostBoards.length} 個、便利貼 ${lostNotes.length} 張、分組框 ${lostGroups.length} 個、日誌 ${lostStreams.length} 則、心智圖節點 ${lostMindNodes.length} 個、自由分支格 ${lostSketchNodes.length} 個、自由連線 ${lostSketchEdges.length} 條、白板圖片 ${lostImages.length} 張、圖片連線 ${lostImageLinks.length} 條${changedImgNote}\n` +
         (shownBoards ? shownBoards + "\n" : "") +
         (shownStreams ? shownStreams + "\n" : "") +
         "\n按「確定」繼續覆蓋，按「取消」中止（iPad 資料不會變動）。",
@@ -439,7 +479,7 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
         ...modifiedStreams.slice(0, 5).map((s) => `・日誌（${s.day}）：` + (s.title || "（無標題）")),
         ...modifiedMindNodes.slice(0, 5).map((mn) => "・心智圖節點：" + (mn.text || mn.ref_title_snapshot || "（未命名節點）")),
         ...modifiedMindmapTitles.slice(0, 5).map((b) => "・心智圖名稱：" + (b.mindmap_title || b.name)),
-        ...modifiedSketchBoards.slice(0, 5).map((b) => `・${b.kind === "sketch" ? "心智圖草稿" : "白板自由心智圖"}：` + (b.name || "（未命名）")),
+        ...modifiedSketchBoards.slice(0, 5).map((b) => `・${b.kind === "sketch" ? "想法草稿" : "白板想法草稿"}：` + (b.name || "（未命名）")),
       ].join("\n");
       const totalMod =
         modified.length +
@@ -463,7 +503,7 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
           String(modifiedMindNodes.length) +
           " 個心智圖節點、" +
           String(modifiedSketchBoards.length) +
-          " 個自由心智圖白板／草稿自上次同步後被修改過，覆蓋會讓這些修改永久消失：\n" +
+          " 個想法草稿／白板草稿自上次同步後被修改過，覆蓋會讓這些修改永久消失：\n" +
           shown +
           rest +
           "\n\n按「確定」繼續覆蓋，按「取消」中止（iPad 資料不會變動）。",
@@ -703,7 +743,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
           "此檔案為「篩選變更差異封包」（僅含部分卡片），不可用於完整覆蓋還原！請改用「📂 合併匯入…」或選取完整備份檔。",
         );
       }
-      const srcLabel = parsed.source_device === "ipad" ? "iPad / 網頁版（不含電腦端日誌、問題白板、文獻庫與白板圖片）" : (parsed.source_device || "電腦版");
+      const srcLabel = parsed.source_device === "ipad" ? "iPad / 網頁版（不含電腦端日誌、問題白板與文獻庫；差異合併不含白板圖片）" : (parsed.source_device || "電腦版");
       const timeLabel = formatSyncTime(parsed.exported_at);
       if (
         !window.confirm(
@@ -1620,7 +1660,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
           : "";
       const sketchSummary =
         (res.applied.sketch_boards_applied ?? 0) > 0
-          ? `、合併 ${res.applied.sketch_boards_applied} 個自由心智圖白板／草稿`
+          ? `、合併 ${res.applied.sketch_boards_applied} 個想法草稿／白板草稿`
           : "";
       info(
         `同步成功！新增 ${res.applied.cards_added} 張、更新 ${res.applied.cards_updated} 張、建立 ${res.applied.links_added} 條連結${streamSummary}${mindSummary}${sketchSummary}${notes.length > 0 ? "；" + notes.join("；") : ""}`,
@@ -2178,9 +2218,9 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
                     符合條件：<strong>{ipadFilteredExport.matchedCards.length}</strong> 張卡片、
                     <strong>{ipadFilteredExport.matchedStreams.length}</strong> 則日誌、
                     <strong>{ipadFilteredExport.matchedMindNodes.length}</strong> 個心智圖節點、
-                    <strong>{ipadFilteredExport.matchedSketchBoardIds.length}</strong> 個自由心智圖白板／草稿
+                    <strong>{ipadFilteredExport.matchedSketchBoardIds.length}</strong> 個想法草稿／白板草稿
                     <span className="muted">
-                      （iPad 全庫共 {ipadFilteredExport.totalCount} 張卡片、{ipadFilteredExport.totalStreamCount} 則日誌、{ipadFilteredExport.totalMindNodeCount} 個心智圖節點、{ipadFilteredExport.totalSketchBoardCount} 個自由心智圖白板／草稿）
+                      （iPad 全庫共 {ipadFilteredExport.totalCount} 張卡片、{ipadFilteredExport.totalStreamCount} 則日誌、{ipadFilteredExport.totalMindNodeCount} 個心智圖節點、{ipadFilteredExport.totalSketchBoardCount} 個想法草稿／白板草稿）
                     </span>
                   </span>
                 </div>
@@ -2417,7 +2457,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
                             (diff.daily_streams_new?.length ?? 0) === 0 &&
                             (diff.mind_nodes_new?.length ?? 0) === 0 &&
                             !(diff.sketch_boards_updated ?? []).some((sb) => sb.is_new_board) && (
-                              <div className="empty">本次匯入沒有新卡片、新日誌、新心智圖節點或新自由心智圖草稿。請切換至「既有項目兩邊不一致」分頁檢視修改。</div>
+                              <div className="empty">本次匯入沒有新卡片、新日誌、新心智圖節點或新想法草稿。請切換至「既有項目兩邊不一致」分頁檢視修改。</div>
                             )}
                           {(diff.sketch_boards_updated ?? [])
                             .filter((sb) => sb.is_new_board)
@@ -2430,7 +2470,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
                                     onChange={() => toggleSketchBoard(sb.board_id)}
                                   />
                                   <span className="facet-badge sync-badge green">
-                                    {sb.board_kind === "sketch" ? "新增草稿" : "新增自由心智圖"}
+                                    {sb.board_kind === "sketch" ? "新增想法草稿" : "新增白板想法草稿"}
                                   </span>
                                   <strong>{sb.board_name || "（未命名）"}</strong>
                                 </label>
@@ -2559,7 +2599,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
                             (diff.mind_nodes_updated?.length ?? 0) === 0 &&
                             (diff.mindmap_titles_updated?.length ?? 0) === 0 &&
                             !(diff.sketch_boards_updated ?? []).some((sb) => !sb.is_new_board) && (
-                              <div className="empty">所有既有卡片、日誌、心智圖與自由心智圖在兩邊皆完全一致。</div>
+                              <div className="empty">所有既有卡片、日誌、心智圖與想法草稿在兩邊皆完全一致。</div>
                             )}
                           {(diff.sketch_boards_updated ?? [])
                             .filter((sb) => !sb.is_new_board)
@@ -2915,7 +2955,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
                   >
                     {applying
                       ? "套用中…"
-                      : `確認套用所選變更（新卡 ${selectedNewCardIds.size}＋更新 ${selectedUpdateCardIds.size}＋日誌 ${selectedNewStreamIds.size + selectedUpdateStreamIds.size}＋心智圖 ${selectedNewMindNodeIds.size + selectedUpdateMindNodeIds.size + selectedUpdateMindmapBoardIds.size}＋自由心智圖 ${selectedSketchBoardIds.size}）`}
+                      : `確認套用所選變更（新卡 ${selectedNewCardIds.size}＋更新 ${selectedUpdateCardIds.size}＋日誌 ${selectedNewStreamIds.size + selectedUpdateStreamIds.size}＋心智圖 ${selectedNewMindNodeIds.size + selectedUpdateMindNodeIds.size + selectedUpdateMindmapBoardIds.size}＋想法草稿 ${selectedSketchBoardIds.size}）`}
                   </button>
                 )}
               </div>

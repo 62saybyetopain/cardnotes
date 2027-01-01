@@ -804,7 +804,7 @@ export function LeftPanel(p: Props) {
         )}
         {!isDexie && (
           <ul className="plain">
-            {/* 只列一般白板；問題白板從母白板進入，自由心智圖草稿另列於下方 */}
+            {/* 只列一般白板；問題白板從母白板進入，獨立想法草稿另列於下方 */}
             {regularBoards
               .filter((b) => !b.question)
               .map((b) => (
@@ -879,7 +879,7 @@ export function LeftPanel(p: Props) {
       {!isDexie && sketchDrafts.length > 0 && (
         <section>
           <div className="section-head">
-            <h3>待轉入心智圖草稿</h3>
+            <h3>待轉入想法草稿</h3>
             <span className="count">{sketchDrafts.length}</span>
           </div>
           {sketchDrafts.map((d) => (
@@ -916,11 +916,6 @@ export function LeftPanel(p: Props) {
                 >
                   升格白板
                 </button>
-                {p.onOpenSketch && (
-                  <button type="button" onClick={p.onOpenSketch}>
-                    倉庫
-                  </button>
-                )}
                 <button type="button" onClick={() => void deleteBoard(d)} title="刪除草稿">
                   ✕
                 </button>
@@ -931,7 +926,7 @@ export function LeftPanel(p: Props) {
       )}
 
       {transferDraft && (
-        <div className="modal" role="dialog" aria-label="轉入心智圖草稿至白板">
+        <div className="modal" role="dialog" aria-label="轉入想法草稿至白板">
           <div className="modal-card" style={{ maxWidth: 420 }}>
             <h4>將「{transferDraft.name}」轉入白板</h4>
             <p className="muted" style={{ fontSize: 12, marginTop: 4 }}>
@@ -1057,38 +1052,6 @@ export function LeftPanel(p: Props) {
         </div>
       </section>
 
-      {isDexie && (p.onOpenMindmap || p.onOpenSketch) && (
-        <section>
-          <div className="section-head">
-            <h3>心智圖</h3>
-          </div>
-          {p.onOpenMindmap && (
-            <div className={`row nav-row${p.mindmapOpen ? " on" : ""}`}>
-              <button
-                type="button"
-                className="label"
-                onClick={p.onOpenMindmap}
-                title="心智圖總覽與階層畫布"
-              >
-                <Icon name="mindmap"/> 心智圖
-              </button>
-            </div>
-          )}
-          {p.onOpenSketch && (
-            <div className={`row nav-row${p.sketchOpen ? " on" : ""}`}>
-              <button
-                type="button"
-                className="label"
-                onClick={p.onOpenSketch}
-                title="自由心智圖倉庫（可新建草稿並同步回電腦端白板）"
-              >
-                <Icon name="network"/> 自由心智圖
-              </button>
-            </div>
-          )}
-        </section>
-      )}
-
       {isDexie && !p.showBoardUi && p.onOpenDaily && (
         <section>
           <div className="section-head">
@@ -1107,26 +1070,26 @@ export function LeftPanel(p: Props) {
         </section>
       )}
 
-      {getPreferredDriverType() !== "dexie" && (
-        <section>
-          <div className="section-head">
-            <h3>知識庫</h3>
-          </div>
-          {p.onOpenGraph && (
-            <div
-              className={`row nav-row${p.graphOpen ? " on" : ""}`}
+      <section>
+        <div className="section-head">
+          <h3>知識庫</h3>
+        </div>
+        {!isDexie && p.onOpenGraph && (
+          <div
+            className={`row nav-row${p.graphOpen ? " on" : ""}`}
+          >
+            <button
+              type="button"
+              className="label"
+              onClick={p.onOpenGraph}
+              title="全域概念圖譜（以概念標籤為節點，探索共現群落）"
             >
-              <button
-                type="button"
-                className="label"
-                onClick={p.onOpenGraph}
-                title="全域概念圖譜（以概念標籤為節點，探索共現群落）"
-              >
-                <Icon name="network"/>{" "}
-                概念圖譜
-              </button>
-            </div>
-          )}
+              <Icon name="network"/>{" "}
+              概念圖譜
+            </button>
+          </div>
+        )}
+        {!isDexie && (
           <div
             className={`row nav-row${p.literatureOpen ? " on" : ""}`}
           >
@@ -1139,8 +1102,32 @@ export function LeftPanel(p: Props) {
               文獻庫
             </button>
           </div>
-        </section>
-      )}
+        )}
+        {p.onOpenMindmap && (
+          <div className={`row nav-row${p.mindmapOpen ? " on" : ""}`}>
+            <button
+              type="button"
+              className="label"
+              onClick={p.onOpenMindmap}
+              title="心智圖總覽與階層畫布"
+            >
+              <Icon name="mindmap"/> 心智圖
+            </button>
+          </div>
+        )}
+        {p.onOpenSketch && (
+          <div className={`row nav-row${p.sketchOpen ? " on" : ""}`}>
+            <button
+              type="button"
+              className="label"
+              onClick={p.onOpenSketch}
+              title="想法草稿（自由分支發想，可轉入或升格為正式白板）"
+            >
+              <Icon name="network"/> 想法草稿{sketchDrafts.length > 0 && <span className="count">{sketchDrafts.length}</span>}
+            </button>
+          </div>
+        )}
+      </section>
 
       <details
         open

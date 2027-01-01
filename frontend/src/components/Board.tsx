@@ -1585,8 +1585,8 @@ function BoardInner(props: Props & { innerRef: Ref<BoardHandle> }) {
   }, [boardIdProp]);
 
   // ---- 畫布上的問題節點（子問題）：載入、拖曳／縮放儲存、進入、新增、改名、狀態、刪除／封存；僅電腦版 ----
-  // 白板圖片只有電腦端（SQLite）支援；Dexie 不註冊貼上與右鍵項目
-  const imagesAvailable = getPreferredDriverType() !== "dexie";
+  // 白板圖片已支援雙端（電腦 SQLite 與網頁 IndexedDB／Drive 懶下載）
+  const imagesAvailable = true;
   const pasteAtImpl = useRef<((at: { x: number; y: number }) => Promise<void>) | undefined>(undefined);
   const questions = useBoardQuestions<AnyFlowNode>({
     boardId,

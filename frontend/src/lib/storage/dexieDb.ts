@@ -4,6 +4,7 @@ import Dexie, { type Table } from "dexie";
 import type {
   Axis,
   BoardGroup,
+  BoardImage,
   BoardKind,
   BoardNote,
   BoardQuestion,
@@ -104,6 +105,12 @@ export interface DbLink {
   reason: string;
 }
 
+export interface DbBoardImageLink {
+  image_id: string;
+  card_id: string;
+  created_at: string;
+}
+
 export interface DbMedia {
   id: string;
   kind: "image" | "video";
@@ -153,6 +160,8 @@ export class CardboardDatabase extends Dexie {
   board_notes!: Table<BoardNote, string>;
   board_sketch_nodes!: Table<BoardSketchNode, string>;
   board_sketch_edges!: Table<BoardSketchEdge, string>;
+  board_images!: Table<BoardImage, string>;
+  board_image_links!: Table<DbBoardImageLink, [string, string]>;
   media!: Table<DbMedia, string>;
   daily_streams!: Table<DbDailyStream, string>;
   daily_stream_cards!: Table<DbDailyStreamCard, number>;
@@ -217,6 +226,11 @@ export class CardboardDatabase extends Dexie {
     this.version(9).stores({
       board_sketch_nodes: "id, board_id",
       board_sketch_edges: "id, board_id, [source_kind+source_id], [target_kind+target_id]",
+    });
+    // v10：新增白板圖片與圖片連線資料表（僅增量加表，不動既有 17 張表與 v1–v9 定義）
+    this.version(10).stores({
+      board_images: "id, board_id, media_id",
+      board_image_links: "[image_id+card_id], image_id, card_id",
     });
   }
 }
