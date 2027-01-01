@@ -1,9 +1,7 @@
-// @depends-on ../api.ts (listCardLiterature, putCardLiterature, patchLiteratureCitation, deleteLiteratureCitation, listLiterature；僅電腦端)
+// @depends-on ../api.ts (listCardLiterature, putCardLiterature, patchLiteratureCitation, deleteLiteratureCitation, listLiterature；雙端支援)
 // @depends-on ../App.tsx (subscribeOpenLiterature：App 訂閱後才能從卡片側跳到文獻庫；沒有訂閱者時 requestOpenLiterature 會丟錯)
-// @depends-on ../lib/storage (getPreferredDriverType：網頁／iPad 版（dexie）沒有文獻功能，整個區塊不渲染)
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
-import { getPreferredDriverType } from "../lib/storage";
 import type { CardLiteratureRef, LiteratureSummary } from "../types";
 
 // 比照 Markdown.tsx 的 notifyCardDeleted／subscribeCardTitle：模組層級的通道，避免 prop 一路傳進兩個 ContentTab
@@ -28,7 +26,6 @@ interface Props {
 }
 
 export function LiteratureField(props: Props) {
-  if (getPreferredDriverType() === "dexie") return null;
   return <LiteratureFieldInner {...props} />;
 }
 

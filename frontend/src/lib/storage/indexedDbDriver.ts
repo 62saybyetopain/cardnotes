@@ -13,6 +13,7 @@ import type {
   BoardImageLink,
   BoardKind,
   BoardLink,
+  BoardLiterature,
   BoardNote,
   BoardQuestion,
   BoardSketchBranchResult,
@@ -22,6 +23,7 @@ import type {
   BoardSummary,
   CardDetail,
   CardImpact,
+  CardLiteratureRef,
   CardRelation,
   CardRelationPut,
   CardSummary,
@@ -39,6 +41,11 @@ import type {
   DailyStreamSyncItem,
   DeletePreview,
   LinkStatus,
+  Literature,
+  LiteratureCitation,
+  LiteratureCollection,
+  LiteratureDeleteImpact,
+  LiteratureSummary,
   MediaInfo,
   MindMapData,
   MindNode,
@@ -57,9 +64,12 @@ import type {
   SketchNodeStyle,
   SyncApplyRequest,
   SyncApplyResult,
+  SyncBoardLiteratureItem,
   SyncDailyStreamDiff,
   SyncDiffReport,
   SyncLinkUpdateDiff,
+  SyncLiteratureBundle,
+  SyncLiteratureItem,
   SyncMindMapDiff,
   SyncPackage,
   SyncSketchBoardDiff,
@@ -81,6 +91,15 @@ import {
   validateFiniteCoord,
   validatePositiveDimension,
 } from "./boardImageHelpers";
+import { extractMediaIds } from "../media";
+import {
+  DEFAULT_LIT_WIDTH,
+  normalizeLocator,
+  resolveLiteratureBundleForOverwrite,
+  validateCollectionName,
+  validateLiteratureFields,
+  type FullSyncLiteratureBundle,
+} from "./literatureHelpers";
 import { db, type DbBoardCard, type DbCard, type DbDailyStream, type DbMindNode } from "./dexieDb";
 import type { StorageDriver } from "./driver";
 
@@ -530,6 +549,7 @@ export class IndexedDbDriver implements StorageDriver {
         db.links,
         db.board_cards,
         db.board_image_links,
+        db.card_literature,
         db.daily_stream_cards,
         db.daily_streams,
         db.mind_nodes,
@@ -551,6 +571,7 @@ export class IndexedDbDriver implements StorageDriver {
         await db.links.filter((l) => l.source_id === id || l.target_id === id).delete();
         await db.board_cards.where("card_id").equals(id).delete();
         await db.board_image_links.where("card_id").equals(id).delete();
+        await db.card_literature.where("card_id").equals(id).delete();
         await db.board_sketch_edges
           .filter((e) => (e.source_kind === "card" && e.source_id === id) || (e.target_kind === "card" && e.target_id === id))
           .delete();
@@ -1076,6 +1097,7 @@ export class IndexedDbDriver implements StorageDriver {
         db.board_notes,
         db.board_images,
         db.board_image_links,
+        db.board_literatures,
         db.board_sketch_nodes,
         db.board_sketch_edges,
         db.mind_nodes,
@@ -1109,6 +1131,7 @@ export class IndexedDbDriver implements StorageDriver {
           await db.board_image_links.where("image_id").anyOf(boardImgs.map((im) => im.id)).delete();
         }
         await db.board_images.where("board_id").equals(id).delete();
+        await db.board_literatures.where("board_id").equals(id).delete();
         await db.board_sketch_nodes.where("board_id").equals(id).delete();
         await db.board_sketch_edges.where("board_id").equals(id).delete();
         await db.mind_nodes.where("board_id").equals(id).delete();
@@ -1172,6 +1195,24 @@ export class IndexedDbDriver implements StorageDriver {
             .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.image_id.localeCompare(b.image_id))
             .map((l) => ({ image_id: l.image_id, card_id: l.card_id }))
         : [];
+    const blRows = await db.board_literatures.where("board_id").equals(id).toArray();
+    const literatures: BoardLiterature[] = [];
+    for (const bl of blRows) {
+      const lit = await db.literature.get(bl.literature_id);
+      if (!lit) continue;
+      literatures.push({
+        literature_id: bl.literature_id,
+        x: bl.x,
+        y: bl.y,
+        w: bl.w,
+        h: bl.h,
+        z: bl.z,
+        title: lit.title,
+        author: lit.author,
+        snippet: lit.body.slice(0, 300),
+        updated_at: lit.updated_at,
+      });
+    }
     const sketch_nodes = await db.board_sketch_nodes.where("board_id").equals(id).toArray();
     const sketch_edges = await db.board_sketch_edges.where("board_id").equals(id).toArray();
     return {
@@ -1185,6 +1226,7 @@ export class IndexedDbDriver implements StorageDriver {
       notes,
       images,
       image_links,
+      literatures,
       sketch_nodes,
       sketch_edges,
     };
@@ -2022,6 +2064,13 @@ export class IndexedDbDriver implements StorageDriver {
       deleted_at: t.deleted_at,
       label_snapshot: t.label_snapshot,
     }));
+    const literature: SyncLiteratureBundle = {
+      items: (await db.literature.toArray()).sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)),
+      collections: (await db.literature_collections.toArray()).sort((a, b) => a.name.localeCompare(b.name)),
+      collection_items: await db.literature_collection_items.toArray(),
+      citations: await db.card_literature.toArray(),
+      board_placements: await db.board_literatures.toArray(),
+    };
 
     return {
       version: 1,
@@ -2037,6 +2086,7 @@ export class IndexedDbDriver implements StorageDriver {
       board_notes,
       board_images,
       board_image_links,
+      literature,
       board_sketch_nodes,
       board_sketch_edges,
       sketch_board_ids: rawBoards.map((b) => b.id),
@@ -2098,6 +2148,11 @@ export class IndexedDbDriver implements StorageDriver {
         db.board_notes,
         db.board_images,
         db.board_image_links,
+        db.literature,
+        db.literature_collections,
+        db.literature_collection_items,
+        db.card_literature,
+        db.board_literatures,
         db.board_sketch_nodes,
         db.board_sketch_edges,
         db.daily_streams,
@@ -2128,6 +2183,22 @@ export class IndexedDbDriver implements StorageDriver {
           importedBoardIds: previewBoardIds,
           importedBoardCardKeys: previewBoardCardKeys,
           fallbackNow: utcNow,
+        });
+        const needKeptLit = pkg.literature === undefined;
+        const needKeptPlacements = needKeptLit || pkg.literature?.board_placements === undefined;
+        const keptLit: FullSyncLiteratureBundle = {
+          items: needKeptLit ? await db.literature.toArray() : [],
+          collections: needKeptLit ? await db.literature_collections.toArray() : [],
+          collection_items: needKeptLit ? await db.literature_collection_items.toArray() : [],
+          citations: needKeptLit ? await db.card_literature.toArray() : [],
+          board_placements: needKeptPlacements ? await db.board_literatures.toArray() : [],
+        };
+        // 在清空任何資料表之前完成文獻區塊格式與參照完整性驗證（不合法立即拋 422 回滾）
+        const resolvedLit = resolveLiteratureBundleForOverwrite({
+          incoming: pkg.literature,
+          kept: keptLit,
+          importedCardIds: previewCardIds,
+          importedBoardIds: previewBoardIds,
         });
         const keptSketchNodes = Array.isArray(pkg.board_sketch_nodes) ? null : await db.board_sketch_nodes.toArray();
         const keptSketchEdges = Array.isArray(pkg.board_sketch_edges) ? null : await db.board_sketch_edges.toArray();
@@ -2171,6 +2242,11 @@ export class IndexedDbDriver implements StorageDriver {
         await db.board_notes.clear();
         await db.board_images.clear();
         await db.board_image_links.clear();
+        await db.board_literatures.clear();
+        await db.card_literature.clear();
+        await db.literature_collection_items.clear();
+        await db.literature_collections.clear();
+        await db.literature.clear();
         await db.board_sketch_nodes.clear();
         await db.board_sketch_edges.clear();
         await db.daily_streams.clear();
@@ -2417,6 +2493,17 @@ export class IndexedDbDriver implements StorageDriver {
           await db.board_image_links.bulkPut(resolvedBoardImages.links);
         }
 
+        // 8.4 文獻庫、收藏夾、卡片引用與白板文獻節點：已在清空前完成驗證與缺席保留修剪
+        if (resolvedLit.items.length > 0) await db.literature.bulkPut(resolvedLit.items);
+        if (resolvedLit.collections.length > 0) await db.literature_collections.bulkPut(resolvedLit.collections);
+        if (resolvedLit.collection_items.length > 0) {
+          await db.literature_collection_items.bulkPut(resolvedLit.collection_items);
+        }
+        if (resolvedLit.citations.length > 0) await db.card_literature.bulkPut(resolvedLit.citations);
+        if (resolvedLit.board_placements.length > 0) {
+          await db.board_literatures.bulkPut(resolvedLit.board_placements);
+        }
+
         // 8.5 日誌：封包有帶就整批寫入；沒帶就沿用本機資料並修剪已不存在的卡片參照
         const importedStreamIds = new Set<string>();
         const sourceStreams = hasIncomingDaily ? (pkg.daily_streams ?? []) : keptStreams;
@@ -2470,11 +2557,11 @@ export class IndexedDbDriver implements StorageDriver {
           await recordTombstone(tb.entity_type, tb.entity_key, tb.label_snapshot, tb.deleted_at);
         }
 
-        // 9. 清理 db.media 中已不被任何覆蓋後資料引用的孤兒媒體檔（含卡片內文、最終生效的白板圖片、文獻內文）
+        // 9. 清理 db.media 中已不被任何覆蓋後資料引用的孤兒媒體檔（含卡片內文、最終生效的白板圖片、最終生效的文獻內文）
         const referencedMedia = collectOverwriteReferencedMediaIds({
           cards: pkg.cards,
           boardImages: resolvedBoardImages.images,
-          literatureItems: pkg.literature?.items,
+          literatureItems: resolvedLit.items,
         });
         const allMediaKeys = await db.media.toCollection().primaryKeys();
         const orphanMediaKeys = allMediaKeys.filter((id) => !referencedMedia.has(id.toLowerCase()));
@@ -3924,69 +4011,501 @@ export class IndexedDbDriver implements StorageDriver {
     throw new ApiError("FILE_OPERATION_ERROR", "純前端靜態環境（GitHub Pages）不支援瀏覽選取本機實體檔案", 400);
   }
 
-  // ---- 文獻庫（僅電腦端 SQLite，不納入 Dexie 與同步封包）----
-  // @depends-on ./driver.ts::StorageDriver
-  // assumption: 網頁／iPad 版沒有文獻功能（LiteratureField 在 dexie 下不渲染、文獻庫視圖只在電腦版掛載）；讀取回空、寫入大聲報錯
-  // if broken: 若未來要在網頁版支援，需新增 Dexie 資料表與同步封包欄位，並移除這些存根
-  private literatureUnsupported(): never {
-    throw new ApiError("UNSUPPORTED_ON_DEXIE", "此功能僅電腦端可用", 400);
+  // ---- 文獻庫、收藏夾、卡片引用與白板文獻節點（Dexie 版，契約與驗證規則對齊後端 literature.py／boards.py）----
+  private async missingMediaIds(body: string): Promise<string[]> {
+    const ids = extractMediaIds(body ?? "");
+    const missing: string[] = [];
+    for (const mid of ids) {
+      const found = await db.media.get(mid);
+      if (!found) missing.push(mid);
+    }
+    return missing;
   }
-  async listLiterature(): Promise<{ items: never[] }> {
-    return { items: [] };
+
+  private async buildLiteratureDetail(literatureId: string): Promise<Literature> {
+    const row = await db.literature.get(literatureId);
+    if (!row) throw new ApiError("NOT_FOUND", "文獻不存在", 404, { literature_id: literatureId });
+
+    const citRows = await db.card_literature.where("literature_id").equals(literatureId).toArray();
+    const citations: LiteratureCitation[] = [];
+    for (const cit of citRows) {
+      const card = await db.cards.get(cit.card_id);
+      if (!card) continue;
+      citations.push({
+        id: cit.id,
+        card_id: cit.card_id,
+        card_title: card.title,
+        locator: cit.locator,
+      });
+    }
+    citations.sort((a, b) => a.card_title.localeCompare(b.card_title) || a.locator.localeCompare(b.locator));
+
+    const memRows = await db.literature_collection_items.where("literature_id").equals(literatureId).toArray();
+    const collections: { id: string; name: string }[] = [];
+    for (const m of memRows) {
+      const col = await db.literature_collections.get(m.collection_id);
+      if (col) collections.push({ id: col.id, name: col.name });
+    }
+    collections.sort((a, b) => a.name.localeCompare(b.name));
+
+    const missing = await this.missingMediaIds(row.body);
+    return {
+      ...row,
+      citations,
+      collections,
+      warnings: missing.length > 0 ? [{ code: "MISSING_MEDIA", ids: missing }] : [],
+    };
   }
-  async listLiteratureCollections(): Promise<{ collections: never[] }> {
-    return { collections: [] };
+
+  private async computeLiteratureDeleteImpact(literatureId: string): Promise<LiteratureDeleteImpact> {
+    const row = await db.literature.get(literatureId);
+    if (!row) throw new ApiError("NOT_FOUND", "文獻不存在", 404, { literature_id: literatureId });
+
+    const citRows = await db.card_literature.where("literature_id").equals(literatureId).toArray();
+    const cardIds = new Set(citRows.map((c) => c.card_id));
+    const placements = await db.board_literatures.where("literature_id").equals(literatureId).toArray();
+    const boardNames: string[] = [];
+    for (const p of placements) {
+      const b = await db.boards.get(p.board_id);
+      if (b) boardNames.push(b.name);
+    }
+    boardNames.sort((a, b) => a.localeCompare(b));
+    return {
+      card_count: cardIds.size,
+      citation_count: citRows.length,
+      board_count: boardNames.length,
+      board_names: boardNames,
+    };
   }
-  async listCardLiterature(_card_id: string): Promise<{ citations: never[] }> {
-    return { citations: [] };
+
+  private async buildBoardLiterature(bl: SyncBoardLiteratureItem): Promise<BoardLiterature> {
+    const lit = await db.literature.get(bl.literature_id);
+    if (!lit) throw new ApiError("NOT_FOUND", "文獻不存在", 404, { literature_id: bl.literature_id });
+    return {
+      literature_id: bl.literature_id,
+      x: bl.x,
+      y: bl.y,
+      w: bl.w,
+      h: bl.h,
+      z: bl.z,
+      title: lit.title,
+      author: lit.author,
+      snippet: lit.body.slice(0, 300),
+      updated_at: lit.updated_at,
+    };
   }
-  async createLiterature(): Promise<never> {
-    return this.literatureUnsupported();
+
+  async listLiterature(p: {
+    q?: string;
+    collection_id?: string;
+    uncited?: boolean;
+    limit?: number;
+  }): Promise<{ items: LiteratureSummary[] }> {
+    const q = p.q?.trim().toLowerCase() ?? "";
+    const limit = Math.min(200, Math.max(1, p.limit ?? 50));
+
+    let allowedIds: Set<string> | null = null;
+    if (p.collection_id) {
+      const col = await db.literature_collections.get(p.collection_id);
+      if (!col) throw new ApiError("NOT_FOUND", "收藏夾不存在", 404, { collection_id: p.collection_id });
+      const members = await db.literature_collection_items.where("collection_id").equals(p.collection_id).toArray();
+      allowedIds = new Set(members.map((m) => m.literature_id));
+    }
+
+    const allCitations = await db.card_literature.toArray();
+    const citedCardsByLit = new Map<string, Set<string>>();
+    for (const cit of allCitations) {
+      let s = citedCardsByLit.get(cit.literature_id);
+      if (!s) {
+        s = new Set<string>();
+        citedCardsByLit.set(cit.literature_id, s);
+      }
+      s.add(cit.card_id);
+    }
+
+    let rows = await db.literature.toArray();
+    if (allowedIds !== null) {
+      rows = rows.filter((r) => allowedIds!.has(r.id));
+    }
+    if (p.uncited) {
+      rows = rows.filter((r) => (citedCardsByLit.get(r.id)?.size ?? 0) === 0);
+    }
+    if (q) {
+      rows = rows.filter(
+        (r) =>
+          r.title.toLowerCase().includes(q) ||
+          r.body.toLowerCase().includes(q) ||
+          r.author.toLowerCase().includes(q) ||
+          r.url.toLowerCase().includes(q),
+      );
+    }
+    rows.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    const items: LiteratureSummary[] = rows.slice(0, limit).map((r) => ({
+      id: r.id,
+      title: r.title,
+      author: r.author,
+      url: r.url,
+      captured_on: r.captured_on,
+      updated_at: r.updated_at,
+      snippet: r.body.slice(0, 160),
+      cited_card_count: citedCardsByLit.get(r.id)?.size ?? 0,
+    }));
+    return { items };
   }
-  async getLiterature(_id: string): Promise<never> {
-    return this.literatureUnsupported();
+
+  async createLiterature(body: {
+    title?: string;
+    body?: string;
+    author?: string;
+    url?: string;
+    captured_on?: string;
+    collection_id?: string;
+  }): Promise<Literature> {
+    const itemFields = {
+      title: body.title ?? "",
+      body: body.body ?? "",
+      author: body.author ?? "",
+      url: body.url ?? "",
+      captured_on: body.captured_on ?? "",
+    };
+    validateLiteratureFields(itemFields);
+    return await db.transaction(
+      "rw",
+      [db.literature, db.literature_collections, db.literature_collection_items, db.card_literature, db.cards, db.media],
+      async () => {
+        if (body.collection_id) {
+          const col = await db.literature_collections.get(body.collection_id);
+          if (!col) throw new ApiError("NOT_FOUND", "收藏夾不存在", 404, { collection_id: body.collection_id });
+        }
+        const lid = newId();
+        const now = utcNow();
+        const row: SyncLiteratureItem = {
+          id: lid,
+          ...itemFields,
+          created_at: now,
+          updated_at: now,
+        };
+        await db.literature.add(row);
+        if (body.collection_id) {
+          await db.literature_collection_items.put({ collection_id: body.collection_id, literature_id: lid });
+        }
+        return await this.buildLiteratureDetail(lid);
+      },
+    );
   }
-  async patchLiterature(): Promise<never> {
-    return this.literatureUnsupported();
+
+  async getLiterature(id: string): Promise<Literature> {
+    return await this.buildLiteratureDetail(id);
   }
-  async literatureDeletePreview(_id: string): Promise<never> {
-    return this.literatureUnsupported();
+
+  async patchLiterature(
+    id: string,
+    patch: { title?: string; body?: string; author?: string; url?: string; captured_on?: string },
+    expected_updated_at: string,
+  ): Promise<Literature> {
+    if (
+      patch.title === undefined &&
+      patch.body === undefined &&
+      patch.author === undefined &&
+      patch.url === undefined &&
+      patch.captured_on === undefined
+    ) {
+      throw new ApiError("VALIDATION_ERROR", "至少要提供一個更新欄位", 422);
+    }
+    validateLiteratureFields(patch);
+    return await db.transaction(
+      "rw",
+      [db.literature, db.literature_collections, db.literature_collection_items, db.card_literature, db.cards, db.media],
+      async () => {
+        const row = await db.literature.get(id);
+        if (!row) throw new ApiError("NOT_FOUND", "文獻不存在", 404, { literature_id: id });
+        if (expected_updated_at !== undefined && row.updated_at !== expected_updated_at) {
+          const current = await this.buildLiteratureDetail(id);
+          throw new ApiError("STALE_VERSION", "這份文獻已在別處被修改，請重新載入後再儲存", 409, { current });
+        }
+        const updated: SyncLiteratureItem = {
+          ...row,
+          title: patch.title !== undefined ? patch.title : row.title,
+          body: patch.body !== undefined ? patch.body : row.body,
+          author: patch.author !== undefined ? patch.author : row.author,
+          url: patch.url !== undefined ? patch.url : row.url,
+          captured_on: patch.captured_on !== undefined ? patch.captured_on : row.captured_on,
+          updated_at: utcNow(),
+        };
+        await db.literature.put(updated);
+        return await this.buildLiteratureDetail(id);
+      },
+    );
   }
-  async deleteLiterature(_id: string): Promise<never> {
-    return this.literatureUnsupported();
+
+  async literatureDeletePreview(id: string): Promise<LiteratureDeleteImpact> {
+    return await this.computeLiteratureDeleteImpact(id);
   }
-  async createLiteratureCollection(_name: string): Promise<never> {
-    return this.literatureUnsupported();
+
+  async deleteLiterature(id: string): Promise<{ deleted: boolean } & LiteratureDeleteImpact> {
+    return await db.transaction(
+      "rw",
+      [db.literature, db.literature_collection_items, db.card_literature, db.board_literatures, db.boards],
+      async () => {
+        const impact = await this.computeLiteratureDeleteImpact(id);
+        await db.literature_collection_items.where("literature_id").equals(id).delete();
+        await db.card_literature.where("literature_id").equals(id).delete();
+        await db.board_literatures.where("literature_id").equals(id).delete();
+        await db.literature.delete(id);
+        return { deleted: true, ...impact };
+      },
+    );
   }
-  async renameLiteratureCollection(): Promise<never> {
-    return this.literatureUnsupported();
+
+  async listLiteratureCollections(): Promise<{ collections: LiteratureCollection[] }> {
+    const cols = await db.literature_collections.toArray();
+    const members = await db.literature_collection_items.toArray();
+    const counts = new Map<string, number>();
+    for (const m of members) {
+      counts.set(m.collection_id, (counts.get(m.collection_id) ?? 0) + 1);
+    }
+    cols.sort((a, b) => a.name.localeCompare(b.name));
+    return {
+      collections: cols.map((c) => ({ id: c.id, name: c.name, item_count: counts.get(c.id) ?? 0 })),
+    };
   }
-  async deleteLiteratureCollection(_id: string): Promise<never> {
-    return this.literatureUnsupported();
+
+  async createLiteratureCollection(name: string): Promise<LiteratureCollection> {
+    const trimmed = validateCollectionName(name);
+    return await db.transaction("rw", [db.literature_collections], async () => {
+      const existing = await db.literature_collections.toArray();
+      if (existing.some((c) => c.name === trimmed)) {
+        throw new ApiError("VALIDATION_ERROR", `已有名為「${trimmed}」的收藏夾`, 422, { name: trimmed });
+      }
+      const cid = newId();
+      await db.literature_collections.add({ id: cid, name: trimmed, created_at: utcNow() });
+      return { id: cid, name: trimmed, item_count: 0 };
+    });
   }
-  async addLiteratureToCollection(): Promise<never> {
-    return this.literatureUnsupported();
+
+  async renameLiteratureCollection(id: string, name: string): Promise<LiteratureCollection> {
+    const trimmed = validateCollectionName(name);
+    return await db.transaction("rw", [db.literature_collections, db.literature_collection_items], async () => {
+      const col = await db.literature_collections.get(id);
+      if (!col) throw new ApiError("NOT_FOUND", "收藏夾不存在", 404, { collection_id: id });
+      const existing = await db.literature_collections.toArray();
+      if (existing.some((c) => c.name === trimmed && c.id !== id)) {
+        throw new ApiError("VALIDATION_ERROR", `已有名為「${trimmed}」的收藏夾`, 422, { name: trimmed });
+      }
+      await db.literature_collections.update(id, { name: trimmed });
+      const item_count = await db.literature_collection_items.where("collection_id").equals(id).count();
+      return { id, name: trimmed, item_count };
+    });
   }
-  async removeLiteratureFromCollection(): Promise<never> {
-    return this.literatureUnsupported();
+
+  async deleteLiteratureCollection(id: string): Promise<{ deleted: boolean; item_count: number }> {
+    return await db.transaction("rw", [db.literature_collections, db.literature_collection_items], async () => {
+      const col = await db.literature_collections.get(id);
+      if (!col) throw new ApiError("NOT_FOUND", "收藏夾不存在", 404, { collection_id: id });
+      const item_count = await db.literature_collection_items.where("collection_id").equals(id).delete();
+      await db.literature_collections.delete(id);
+      return { deleted: true, item_count };
+    });
   }
-  async putCardLiterature(): Promise<never> {
-    return this.literatureUnsupported();
+
+  async addLiteratureToCollection(collection_id: string, literature_id: string): Promise<{ existed: boolean }> {
+    return await db.transaction("rw", [db.literature_collections, db.literature, db.literature_collection_items], async () => {
+      const col = await db.literature_collections.get(collection_id);
+      if (!col) throw new ApiError("NOT_FOUND", "收藏夾不存在", 404, { collection_id });
+      const lit = await db.literature.get(literature_id);
+      if (!lit) throw new ApiError("NOT_FOUND", "文獻不存在", 404, { literature_id });
+      const existing = await db.literature_collection_items.get([collection_id, literature_id]);
+      if (existing) return { existed: true };
+      await db.literature_collection_items.put({ collection_id, literature_id });
+      return { existed: false };
+    });
   }
-  async patchLiteratureCitation(): Promise<never> {
-    return this.literatureUnsupported();
+
+  async removeLiteratureFromCollection(collection_id: string, literature_id: string): Promise<{ removed: boolean }> {
+    return await db.transaction("rw", [db.literature_collection_items], async () => {
+      const existing = await db.literature_collection_items.get([collection_id, literature_id]);
+      if (!existing) throw new ApiError("NOT_FOUND", "這份文獻不在這個收藏夾裡", 404, { literature_id });
+      await db.literature_collection_items.delete([collection_id, literature_id]);
+      return { removed: true };
+    });
   }
-  async deleteLiteratureCitation(_id: string): Promise<never> {
-    return this.literatureUnsupported();
+
+  async listCardLiterature(card_id: string): Promise<{ citations: CardLiteratureRef[] }> {
+    const card = await db.cards.get(card_id);
+    if (!card) throw new ApiError("NOT_FOUND", "卡片不存在", 404, { card_id });
+    const rows = await db.card_literature.where("card_id").equals(card_id).toArray();
+    const citations: CardLiteratureRef[] = [];
+    for (const r of rows) {
+      const lit = await db.literature.get(r.literature_id);
+      if (!lit) continue;
+      citations.push({
+        id: r.id,
+        literature_id: r.literature_id,
+        title: lit.title,
+        author: lit.author,
+        locator: r.locator,
+      });
+    }
+    citations.sort((a, b) => a.title.localeCompare(b.title) || a.locator.localeCompare(b.locator));
+    return { citations };
   }
-  async addLiteratureToBoard(): Promise<never> {
-    return this.literatureUnsupported();
+
+  async putCardLiterature(
+    card_id: string,
+    body: { literature_id: string; locator?: string },
+  ): Promise<{ id: string; card_id: string; literature_id: string; locator: string; existed: boolean }> {
+    const locator = normalizeLocator(body.locator);
+    return await db.transaction("rw", [db.cards, db.literature, db.card_literature], async () => {
+      const card = await db.cards.get(card_id);
+      if (!card) throw new ApiError("NOT_FOUND", "卡片不存在", 404, { card_id });
+      const lit = await db.literature.get(body.literature_id);
+      if (!lit) throw new ApiError("NOT_FOUND", "文獻不存在", 404, { literature_id: body.literature_id });
+      const existing = await db.card_literature
+        .where({ card_id, literature_id: body.literature_id, locator })
+        .first();
+      if (existing) {
+        return {
+          id: existing.id,
+          card_id,
+          literature_id: body.literature_id,
+          locator,
+          existed: true,
+        };
+      }
+      const cid = newId();
+      await db.card_literature.add({
+        id: cid,
+        card_id,
+        literature_id: body.literature_id,
+        locator,
+        created_at: utcNow(),
+      });
+      return {
+        id: cid,
+        card_id,
+        literature_id: body.literature_id,
+        locator,
+        existed: false,
+      };
+    });
   }
-  async patchBoardLiterature(): Promise<never> {
-    return this.literatureUnsupported();
+
+  async patchLiteratureCitation(
+    id: string,
+    locator: string,
+  ): Promise<{ id: string; card_id: string; literature_id: string; locator: string }> {
+    const trimmed = normalizeLocator(locator);
+    return await db.transaction("rw", [db.card_literature], async () => {
+      const row = await db.card_literature.get(id);
+      if (!row) throw new ApiError("NOT_FOUND", "引用不存在", 404, { citation_id: id });
+      const dup = await db.card_literature
+        .where({ card_id: row.card_id, literature_id: row.literature_id, locator: trimmed })
+        .filter((r) => r.id !== id)
+        .first();
+      if (dup) {
+        throw new ApiError("VALIDATION_ERROR", "這張卡片已經有引用同一份文獻的相同位置", 422);
+      }
+      await db.card_literature.update(id, { locator: trimmed });
+      return {
+        id,
+        card_id: row.card_id,
+        literature_id: row.literature_id,
+        locator: trimmed,
+      };
+    });
   }
-  async removeLiteratureFromBoard(): Promise<never> {
-    return this.literatureUnsupported();
+
+  async deleteLiteratureCitation(id: string): Promise<{ removed: boolean }> {
+    return await db.transaction("rw", [db.card_literature], async () => {
+      const row = await db.card_literature.get(id);
+      if (!row) throw new ApiError("NOT_FOUND", "引用不存在", 404, { citation_id: id });
+      await db.card_literature.delete(id);
+      return { removed: true };
+    });
+  }
+
+  async addLiteratureToBoard(
+    board_id: string,
+    body: { literature_id: string; x: number; y: number; w?: number; h?: number },
+  ): Promise<BoardLiterature> {
+    if (!Number.isFinite(body.x) || !Number.isFinite(body.y)) {
+      throw new ApiError("VALIDATION_ERROR", "文獻座標必須為有限數值", 422);
+    }
+    if (body.w !== undefined && (!Number.isFinite(body.w) || body.w <= 0)) {
+      throw new ApiError("VALIDATION_ERROR", "文獻寬度必須為大於 0 的有限數值", 422);
+    }
+    if (body.h !== undefined && (!Number.isFinite(body.h) || body.h <= 0)) {
+      throw new ApiError("VALIDATION_ERROR", "文獻高度必須為大於 0 的有限數值", 422);
+    }
+    return await db.transaction("rw", [db.boards, db.literature, db.board_literatures], async () => {
+      const board = await db.boards.get(board_id);
+      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      const lit = await db.literature.get(body.literature_id);
+      if (!lit) throw new ApiError("NOT_FOUND", "文獻不存在", 404, { literature_id: body.literature_id });
+      const existing = await db.board_literatures.get([board_id, body.literature_id]);
+      if (existing) {
+        throw new ApiError("VALIDATION_ERROR", "這份文獻已經在這塊白板上", 422, { literature_id: body.literature_id });
+      }
+      const row: SyncBoardLiteratureItem = {
+        board_id,
+        literature_id: body.literature_id,
+        x: body.x,
+        y: body.y,
+        w: body.w !== undefined ? body.w : DEFAULT_LIT_WIDTH,
+        h: body.h !== undefined ? body.h : null,
+        z: 0,
+      };
+      await db.board_literatures.add(row);
+      await db.boards.update(board_id, { updated_at: utcNow() });
+      return await this.buildBoardLiterature(row);
+    });
+  }
+
+  async patchBoardLiterature(
+    board_id: string,
+    literature_id: string,
+    patch: { x?: number; y?: number; w?: number; h?: number },
+  ): Promise<BoardLiterature> {
+    if (patch.x !== undefined && !Number.isFinite(patch.x)) {
+      throw new ApiError("VALIDATION_ERROR", "文獻座標 x 必須為有限數值", 422);
+    }
+    if (patch.y !== undefined && !Number.isFinite(patch.y)) {
+      throw new ApiError("VALIDATION_ERROR", "文獻座標 y 必須為有限數值", 422);
+    }
+    if (patch.w !== undefined && (!Number.isFinite(patch.w) || patch.w <= 0)) {
+      throw new ApiError("VALIDATION_ERROR", "文獻寬度 w 必須為大於 0 的有限數值", 422);
+    }
+    if (patch.h !== undefined && (!Number.isFinite(patch.h) || patch.h <= 0)) {
+      throw new ApiError("VALIDATION_ERROR", "文獻高度 h 必須為大於 0 的有限數值", 422);
+    }
+    return await db.transaction("rw", [db.boards, db.literature, db.board_literatures], async () => {
+      const board = await db.boards.get(board_id);
+      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      const row = await db.board_literatures.get([board_id, literature_id]);
+      if (!row) throw new ApiError("NOT_FOUND", "這份文獻不在這塊白板上", 404, { literature_id });
+      const updated: SyncBoardLiteratureItem = {
+        ...row,
+        x: patch.x !== undefined ? patch.x : row.x,
+        y: patch.y !== undefined ? patch.y : row.y,
+        w: patch.w !== undefined ? patch.w : row.w,
+        h: patch.h !== undefined ? patch.h : row.h,
+      };
+      await db.board_literatures.put(updated);
+      await db.boards.update(board_id, { updated_at: utcNow() });
+      return await this.buildBoardLiterature(updated);
+    });
+  }
+
+  async removeLiteratureFromBoard(board_id: string, literature_id: string): Promise<{ removed: boolean }> {
+    return await db.transaction("rw", [db.boards, db.board_literatures], async () => {
+      const board = await db.boards.get(board_id);
+      if (!board) throw new ApiError("NOT_FOUND", "白板不存在", 404, { board_id });
+      const row = await db.board_literatures.get([board_id, literature_id]);
+      if (!row) throw new ApiError("NOT_FOUND", "這份文獻不在這塊白板上", 404, { literature_id });
+      await db.board_literatures.delete([board_id, literature_id]);
+      await db.boards.update(board_id, { updated_at: utcNow() });
+      return { removed: true };
+    });
   }
 
   // ---- 白板圖片與圖片連線（Dexie 版，契約與驗證規則對齊後端 boards.py）----

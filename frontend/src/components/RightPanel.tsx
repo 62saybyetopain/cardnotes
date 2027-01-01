@@ -1353,10 +1353,10 @@ function LiteratureEditorPane(props: {
     return () => { alive = false; };
   }, [litId, report]);
 
-  // 只在文獻確實位於目前白板時才顯示「從白板移除」；Dexie 沒有白板文獻關聯，不查
+  // 只在文獻確實位於目前白板時才顯示「從白板移除」
   useEffect(() => {
     setBoardMembership(null);
-    if (!boardId || getPreferredDriverType() === "dexie") return;
+    if (!boardId) return;
     let alive = true;
     api.getBoard(boardId).then((b) => {
       if (!alive) return;
@@ -1603,7 +1603,7 @@ function SearchTab(p: Props) {
   useEffect(() => {
     const text = dq.trim();
     const my = ++litSeq.current;
-    if (!text || filtering || isCommandInput || isDebouncedCommand || getPreferredDriverType() === "dexie") {
+    if (!text || filtering || isCommandInput || isDebouncedCommand) {
       setLitItems([]);
       return;
     }

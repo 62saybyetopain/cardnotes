@@ -723,9 +723,8 @@ export interface SyncPackage {
   // 白板圖片（僅電腦端）。沒有這兩欄＝舊備份或 iPad 封包，覆蓋時保留本機原有的；兩欄必須同進同出（後端 schemas.SyncPackage 驗證）
   board_images?: BoardImage[];
   board_image_links?: { image_id: string; card_id: string; created_at: string }[];
-  // 後端 sync_export 的文獻區塊；前端只讀寫 items[].body（內文引用圖片），其餘欄位原樣保留。沒有此欄＝iPad 封包或舊備份
-  // 原因：collectMediaIds 與還原時的圖片 id 改寫都要碰文獻內文，沒有型別宣告就得用 any 繞過。
-  literature?: { items: { id: string; body: string }[]; [key: string]: unknown };
+  // 後端 sync_export 的文獻區塊：完整 5 鍵巢狀物件；board_placements 省略代表舊備份（沿用本機座標），空陣列代表明確清空
+  literature?: SyncLiteratureBundle;
   // 日誌（卡片總結與靈感日記）：兩欄必須同進同出（後端 schemas.SyncPackage._daily_pair 驗證）
   daily_streams?: DailyStreamSyncItem[];
   daily_stream_cards?: DailyStreamCardSyncItem[];
@@ -1243,6 +1242,54 @@ export interface CardLiteratureRef {
   title: string;
   author: string;
   locator: string;
+}
+
+export interface SyncLiteratureItem {
+  id: string;
+  title: string;
+  body: string;
+  author: string;
+  url: string;
+  captured_on: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SyncLiteratureCollectionItem {
+  id: string;
+  name: string;
+  created_at: string;
+}
+
+export interface SyncLiteratureMemberItem {
+  collection_id: string;
+  literature_id: string;
+}
+
+export interface SyncCardLiteratureItem {
+  id: string;
+  card_id: string;
+  literature_id: string;
+  locator: string;
+  created_at: string;
+}
+
+export interface SyncBoardLiteratureItem {
+  board_id: string;
+  literature_id: string;
+  x: number;
+  y: number;
+  w: number | null;
+  h: number | null;
+  z: number;
+}
+
+export interface SyncLiteratureBundle {
+  items: SyncLiteratureItem[];
+  collections: SyncLiteratureCollectionItem[];
+  collection_items: SyncLiteratureMemberItem[];
+  citations: SyncCardLiteratureItem[];
+  board_placements?: SyncBoardLiteratureItem[];
 }
 
 export interface LiteratureDeleteImpact {

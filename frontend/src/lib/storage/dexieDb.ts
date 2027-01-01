@@ -15,6 +15,11 @@ import type {
   DailyStatus,
   DailyStreamKind,
   MindNodeType,
+  SyncBoardLiteratureItem,
+  SyncCardLiteratureItem,
+  SyncLiteratureCollectionItem,
+  SyncLiteratureItem,
+  SyncLiteratureMemberItem,
   TombstoneEntityType,
 } from "../../types";
 import { upgradeLinkRelation } from "../relations";
@@ -162,6 +167,11 @@ export class CardboardDatabase extends Dexie {
   board_sketch_edges!: Table<BoardSketchEdge, string>;
   board_images!: Table<BoardImage, string>;
   board_image_links!: Table<DbBoardImageLink, [string, string]>;
+  literature!: Table<SyncLiteratureItem, string>;
+  literature_collections!: Table<SyncLiteratureCollectionItem, string>;
+  literature_collection_items!: Table<SyncLiteratureMemberItem, [string, string]>;
+  card_literature!: Table<SyncCardLiteratureItem, string>;
+  board_literatures!: Table<SyncBoardLiteratureItem, [string, string]>;
   media!: Table<DbMedia, string>;
   daily_streams!: Table<DbDailyStream, string>;
   daily_stream_cards!: Table<DbDailyStreamCard, number>;
@@ -231,6 +241,14 @@ export class CardboardDatabase extends Dexie {
     this.version(10).stores({
       board_images: "id, board_id, media_id",
       board_image_links: "[image_id+card_id], image_id, card_id",
+    });
+    // v11：新增文獻庫、收藏夾、卡片引用與白板文獻節點資料表（僅增量加表，不動既有 19 張表與 v1–v10 定義）
+    this.version(11).stores({
+      literature: "id, updated_at",
+      literature_collections: "id, name",
+      literature_collection_items: "[collection_id+literature_id], collection_id, literature_id",
+      card_literature: "id, [card_id+literature_id+locator], card_id, literature_id",
+      board_literatures: "[board_id+literature_id], board_id, literature_id",
     });
   }
 }

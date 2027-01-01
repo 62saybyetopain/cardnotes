@@ -387,6 +387,42 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
     const bid = keptLocalImgBoard.get(l.image_id);
     return !bid || !incomingBoardCards.has(`${bid}:${l.card_id}`);
   });
+  const hasLitPkg = Boolean(pkg.literature);
+  const localLit = local.literature;
+  const incomingLit = pkg.literature;
+  const incomingLitItems = new Set((incomingLit?.items ?? []).map((it) => it.id));
+  const incomingLitById = new Map((incomingLit?.items ?? []).map((it) => [it.id, it]));
+  const incomingLitCols = new Set((incomingLit?.collections ?? []).map((c) => c.id));
+  const incomingLitCits = new Set((incomingLit?.citations ?? []).map((c) => c.id));
+  const hasIncomingLitPlacements = Array.isArray(incomingLit?.board_placements);
+  const incomingLitPlacements = new Set(
+    (incomingLit?.board_placements ?? []).map((p) => `${p.board_id}:${p.literature_id}`),
+  );
+  const lostLitItems = hasLitPkg ? (localLit?.items ?? []).filter((it) => !incomingLitItems.has(it.id)) : [];
+  const changedLitItems = hasLitPkg
+    ? (localLit?.items ?? []).filter((it) => {
+        const inc = incomingLitById.get(it.id);
+        if (!inc) return false;
+        return (
+          inc.title !== it.title ||
+          inc.body !== it.body ||
+          inc.author !== it.author ||
+          inc.url !== it.url ||
+          inc.captured_on !== it.captured_on
+        );
+      })
+    : [];
+  const lostLitCols = hasLitPkg ? (localLit?.collections ?? []).filter((c) => !incomingLitCols.has(c.id)) : [];
+  const incomingCardIds = new Set((pkg.cards ?? []).map((c) => c.id));
+  const lostLitCits = (localLit?.citations ?? []).filter((c) =>
+    hasLitPkg ? !incomingLitCits.has(c.id) : !incomingCardIds.has(c.card_id),
+  );
+  const keptLocalLitIds = hasLitPkg ? incomingLitItems : new Set((localLit?.items ?? []).map((it) => it.id));
+  const lostLitPlacements = (localLit?.board_placements ?? []).filter((p) =>
+    hasIncomingLitPlacements
+      ? !incomingLitPlacements.has(`${p.board_id}:${p.literature_id}`)
+      : !incomingBoards.has(p.board_id) || !keptLocalLitIds.has(p.literature_id),
+  );
   if (
     lostBoards.length +
       lostNotes.length +
@@ -397,7 +433,12 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
       lostSketchEdges.length +
       lostImages.length +
       changedImages.length +
-      lostImageLinks.length >
+      lostImageLinks.length +
+      lostLitItems.length +
+      changedLitItems.length +
+      lostLitCols.length +
+      lostLitCits.length +
+      lostLitPlacements.length >
     0
   ) {
     const shownBoards = lostBoards
@@ -408,12 +449,21 @@ async function overwriteIpadLocal(pkg: SyncPackage): Promise<boolean> {
       .slice(0, 5)
       .map((s) => `・日誌（${s.day}）：` + (s.title || "（無標題）"))
       .join("\n");
+    const shownLits = [...lostLitItems, ...changedLitItems]
+      .slice(0, 5)
+      .map((it) => "・文獻：" + (it.title || "（無標題）"))
+      .join("\n");
     const changedImgNote = changedImages.length > 0 ? `、白板圖片變更 ${changedImages.length} 張` : "";
+    const litNote =
+      lostLitItems.length + changedLitItems.length + lostLitCols.length + lostLitCits.length + lostLitPlacements.length > 0
+        ? `、文獻遺失 ${lostLitItems.length} 份、文獻變更 ${changedLitItems.length} 份、收藏夾 ${lostLitCols.length} 個、文獻引用 ${lostLitCits.length} 筆、白板文獻節點 ${lostLitPlacements.length} 個`
+        : "";
     const proceedStructures = window.confirm(
       "此 iPad 上有電腦備份沒有或與備份不同的項目，繼續覆蓋會永久刪除或覆寫它們：\n" +
-        `白板／草稿 ${lostBoards.length} 個、便利貼 ${lostNotes.length} 張、分組框 ${lostGroups.length} 個、日誌 ${lostStreams.length} 則、心智圖節點 ${lostMindNodes.length} 個、自由分支格 ${lostSketchNodes.length} 個、自由連線 ${lostSketchEdges.length} 條、白板圖片 ${lostImages.length} 張、圖片連線 ${lostImageLinks.length} 條${changedImgNote}\n` +
+        `白板／草稿 ${lostBoards.length} 個、便利貼 ${lostNotes.length} 張、分組框 ${lostGroups.length} 個、日誌 ${lostStreams.length} 則、心智圖節點 ${lostMindNodes.length} 個、自由分支格 ${lostSketchNodes.length} 個、自由連線 ${lostSketchEdges.length} 條、白板圖片 ${lostImages.length} 張、圖片連線 ${lostImageLinks.length} 條${changedImgNote}${litNote}\n` +
         (shownBoards ? shownBoards + "\n" : "") +
         (shownStreams ? shownStreams + "\n" : "") +
+        (shownLits ? shownLits + "\n" : "") +
         "\n按「確定」繼續覆蓋，按「取消」中止（iPad 資料不會變動）。",
     );
     if (!proceedStructures) return false;
@@ -743,7 +793,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
           "此檔案為「篩選變更差異封包」（僅含部分卡片），不可用於完整覆蓋還原！請改用「📂 合併匯入…」或選取完整備份檔。",
         );
       }
-      const srcLabel = parsed.source_device === "ipad" ? "iPad / 網頁版（不含電腦端日誌、問題白板與文獻庫；差異合併不含白板圖片）" : (parsed.source_device || "電腦版");
+      const srcLabel = parsed.source_device === "ipad" ? "iPad / 網頁版（不含電腦端日誌與問題白板；差異合併不含白板圖片與文獻庫）" : (parsed.source_device || "電腦版");
       const timeLabel = formatSyncTime(parsed.exported_at);
       if (
         !window.confirm(

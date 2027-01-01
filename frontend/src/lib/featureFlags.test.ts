@@ -250,8 +250,11 @@ describe("resolveSafeViewMode", () => {
     );
 
     expect(resolveSafeViewMode("graph", { isDexie: true, showBoardUi: true, auxFeaturesUnlocked: true })).toBe("board");
+    expect(resolveSafeViewMode("literature", { isDexie: true, showBoardUi: true, auxFeaturesUnlocked: false })).toBe(
+      "literature",
+    );
     expect(resolveSafeViewMode("literature", { isDexie: true, showBoardUi: false, auxFeaturesUnlocked: true })).toBe(
-      "cards",
+      "literature",
     );
     expect(resolveSafeViewMode("activity", { isDexie: true, showBoardUi: true, auxFeaturesUnlocked: true })).toBe(
       "board",

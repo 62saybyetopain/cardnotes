@@ -144,6 +144,11 @@ function stubDexieTables() {
   const board_image_links = createMemTable<DbBoardImageLink>((r) => [r.image_id, r.card_id]);
   const board_sketch_nodes = createMemTable<any>((r) => r.id);
   const board_sketch_edges = createMemTable<any>((r) => r.id);
+  const literature = createMemTable<any>((r) => r.id);
+  const literature_collections = createMemTable<any>((r) => r.id);
+  const literature_collection_items = createMemTable<any>((r) => [r.collection_id, r.literature_id]);
+  const card_literature = createMemTable<any>((r) => r.id);
+  const board_literatures = createMemTable<any>((r) => [r.board_id, r.literature_id]);
   const daily_streams = createMemTable<any>((r) => r.id);
   const daily_stream_cards = createMemTable<any>((r) => (r.id ??= seq++));
   const mind_nodes = createMemTable<any>((r) => r.id);
@@ -164,6 +169,11 @@ function stubDexieTables() {
     board_image_links,
     board_sketch_nodes,
     board_sketch_edges,
+    literature,
+    literature_collections,
+    literature_collection_items,
+    card_literature,
+    board_literatures,
     daily_streams,
     daily_stream_cards,
     mind_nodes,

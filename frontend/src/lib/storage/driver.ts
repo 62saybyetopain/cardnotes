@@ -310,7 +310,7 @@ export interface StorageDriver {
     board_id: string,
     body: { mode: "transfer" | "promote"; target_board_id?: string | null; delete_source?: boolean },
   ): Promise<BoardSketchTransferResult>;
-  // 白板文獻節點（僅電腦端）：Dexie 端寫入丟 UNSUPPORTED_ON_DEXIE
+  // 白板文獻節點（雙端支援：SQLite 與 IndexedDB）
   addLiteratureToBoard(board_id: string, body: { literature_id: string; x: number; y: number; w?: number; h?: number }): Promise<BoardLiterature>;
   patchBoardLiterature(board_id: string, literature_id: string, patch: { x?: number; y?: number; w?: number; h?: number }): Promise<BoardLiterature>;
   removeLiteratureFromBoard(board_id: string, literature_id: string): Promise<{ removed: boolean }>;
@@ -364,7 +364,7 @@ export interface StorageDriver {
   deleteCardRelation(card_id: string): Promise<{ removed: boolean }>;
   getRelationsReport(): Promise<RelationsReport>;
 
-  // 文獻庫（僅電腦端）：Dexie 端讀取回空、寫入丟 UNSUPPORTED_ON_DEXIE
+  // 文獻庫（雙端支援：SQLite 與 IndexedDB）
   listLiterature(p: { q?: string; collection_id?: string; uncited?: boolean; limit?: number }): Promise<{ items: LiteratureSummary[] }>;
   createLiterature(body: { title?: string; body?: string; author?: string; url?: string; captured_on?: string; collection_id?: string }): Promise<Literature>;
   getLiterature(id: string): Promise<Literature>;
@@ -379,7 +379,7 @@ export interface StorageDriver {
   removeLiteratureFromCollection(collection_id: string, literature_id: string): Promise<{ removed: boolean }>;
   listCardLiterature(card_id: string): Promise<{ citations: CardLiteratureRef[] }>;
   putCardLiterature(card_id: string, body: { literature_id: string; locator?: string }): Promise<{ id: string; card_id: string; literature_id: string; locator: string; existed: boolean }>;
-  patchLiteratureCitation(id: string, locator: string): Promise<{ id: string; locator: string }>;
+  patchLiteratureCitation(id: string, locator: string): Promise<{ id: string; card_id?: string; literature_id?: string; locator: string }>;
   deleteLiteratureCitation(id: string): Promise<{ removed: boolean }>;
 
   // 今日總結與靈感日記（雙端支援：SQLite 與 IndexedDB）

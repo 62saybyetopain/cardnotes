@@ -1089,20 +1089,18 @@ export function LeftPanel(p: Props) {
             </button>
           </div>
         )}
-        {!isDexie && (
-          <div
-            className={`row nav-row${p.literatureOpen ? " on" : ""}`}
+        <div
+          className={`row nav-row${p.literatureOpen ? " on" : ""}`}
+        >
+          <button
+            className="label"
+            onClick={p.onOpenLiterature}
+            title="完整引用的原文資料；卡片可掛文獻作為出處"
           >
-            <button
-              className="label"
-              onClick={p.onOpenLiterature}
-              title="完整引用的原文資料；卡片可掛文獻作為出處"
-            >
-              <Icon name="book"/>{" "}
-              文獻庫
-            </button>
-          </div>
-        )}
+            <Icon name="book"/>{" "}
+            文獻庫
+          </button>
+        </div>
         {p.onOpenMindmap && (
           <div className={`row nav-row${p.mindmapOpen ? " on" : ""}`}>
             <button

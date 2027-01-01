@@ -940,7 +940,7 @@ export default function App() {
                   </div>
                 </>
               )}
-              {!isDexie && !centerEditing && viewMode === "board" && boardId && (
+              {!centerEditing && viewMode === "board" && boardId && (
                 <LiteraturePicker
                   onPick={(id) => void boardRef.current?.addLiterature(id)}
                   onCreated={(id) => void onLiteratureCreated(id)}
@@ -1007,6 +1007,20 @@ export default function App() {
               report={report}
               info={info}
             />
+          ) : viewMode === "literature" ? (
+            <LiteratureLibrary
+              version={version}
+              focusId={literatureFocusId}
+              onFocusConsumed={consumeLiteratureFocus}
+              onAddToBoard={showBoardUi ? (id) => void boardRef.current?.addLiterature(id) : undefined}
+              onEditInCenter={(id) => openCardInCenter(`lit:${id}`)}
+              literatureTick={literatureTick}
+              onChanged={onLiteratureChanged}
+              onDeleted={onLiteratureDeleted}
+              onOpenCard={openCardInCenter}
+              report={report}
+              info={info}
+            />
           ) : viewMode === "anatomy" && auxFeaturesUnlocked ? (
             <Suspense
               fallback={<div className="boot">載入 3D 解剖模組…</div>}
@@ -1055,21 +1069,6 @@ export default function App() {
                     setTab("search");
                   }}
                   report={report}
-                />
-              )}
-              {!isDexie && viewMode === "literature" && (
-                <LiteratureLibrary
-                  version={version}
-                  focusId={literatureFocusId}
-                  onFocusConsumed={consumeLiteratureFocus}
-                  onAddToBoard={(id) => void boardRef.current?.addLiterature(id)}
-                  onEditInCenter={(id) => openCardInCenter(`lit:${id}`)}
-                  literatureTick={literatureTick}
-                  onChanged={onLiteratureChanged}
-                  onDeleted={onLiteratureDeleted}
-                  onOpenCard={openCardInCenter}
-                  report={report}
-                  info={info}
                 />
               )}
               {viewMode === "daily" && (
@@ -1140,7 +1139,7 @@ export default function App() {
                   onClick={closeCenterEditor}
                   title="返回（Esc）"
                 >
-                  ← 返回{viewMode === "daily" ? "今日總結" : viewMode === "activity" ? "行動軌跡" : viewMode === "anatomy" ? "3D 解剖" : !showBoardUi ? "卡片冊" : viewMode === "graph" ? "概念圖譜" : viewMode === "literature" ? "文獻庫" : "白板"}
+                  ← 返回{viewMode === "daily" ? "今日總結" : viewMode === "activity" ? "行動軌跡" : viewMode === "anatomy" ? "3D 解剖" : viewMode === "literature" ? "文獻庫" : !showBoardUi ? "卡片冊" : viewMode === "graph" ? "概念圖譜" : "白板"}
                 </button>
                 <span className="muted">
                   {selected.startsWith("note:")
@@ -1148,7 +1147,7 @@ export default function App() {
                     : selected.startsWith("lit:")
                       ? "文獻編輯模式"
                       : "卡片編輯模式"}
-                  （按 Esc 返回{viewMode === "daily" ? "今日總結" : viewMode === "activity" ? "行動軌跡" : viewMode === "anatomy" ? "3D 解剖" : !showBoardUi ? "卡片冊" : viewMode === "literature" ? "文獻庫" : "白板"}）
+                  （按 Esc 返回{viewMode === "daily" ? "今日總結" : viewMode === "activity" ? "行動軌跡" : viewMode === "anatomy" ? "3D 解剖" : viewMode === "literature" ? "文獻庫" : !showBoardUi ? "卡片冊" : "白板"}）
                 </span>
                 {(!showBoardUi || viewMode === "cards") && viewMode !== "daily" && (
                   <button

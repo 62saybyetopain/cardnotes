@@ -41,7 +41,7 @@ export function LiteratureLibrary(props: {
   focusId: string | null;
   onFocusConsumed(): void;
   onOpenCard(id: string): void;
-  onAddToBoard(id: string): void; // 放上目前白板；成功與否由 Board 自己提示
+  onAddToBoard?(id: string): void; // 放上目前白板；iPad（隱藏白板）不傳則隱藏按鈕
   onEditInCenter(id: string): void; // 以中央編輯視窗開啟這份文獻
   literatureTick: number; // 文獻儲存通知計數；非內嵌編輯時遞增就重抓詳情與清單
   onChanged(id: string, patch: { title?: string; body?: string; author?: string }): void; // 同步白板上的文獻節點
@@ -418,9 +418,11 @@ export function LiteratureLibrary(props: {
                     完成
                   </button>
                 )}
-                <button onClick={() => onAddToBoard(detail.id)} title="在目前白板放上這份文獻的節點（內容永遠跟文獻庫同步）">
-                  放上白板
-                </button>
+                {onAddToBoard && (
+                  <button onClick={() => onAddToBoard(detail.id)} title="在目前白板放上這份文獻的節點（內容永遠跟文獻庫同步）">
+                    放上白板
+                  </button>
+                )}
                 <button className="danger" style={{ marginTop: 0 }} onClick={() => void removeLiterature()}>
                   刪除
                 </button>
