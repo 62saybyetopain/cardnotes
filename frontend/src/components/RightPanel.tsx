@@ -8,6 +8,12 @@
 // @depends-on ./MentionPanel.tsx (loadCardTitles 在它的 effect 依賴陣列內，傳入的函式必須是穩定身分（模組層級或 useCallback）；行內箭頭會讓每次渲染都重抓全部卡片標題，且不會有任何錯誤)
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
 import { api } from "../api";
+import {
+  isAuxFeaturesUnlocked,
+  isSearchCommandInput,
+  parseSearchCommand,
+  setAuxFeaturesUnlocked,
+} from "../lib/featureFlags";
 import { getPreferredDriverType } from "../lib/storage";
 import { isSameAxisGroup, tagPath } from "../lib/tree";
 import { htmlToMarkdownPaste } from "../lib/pasteHtml";
@@ -477,6 +483,7 @@ interface Props {
   onNoteChanged?(noteId: string, patch: NotePatch): void;
   onLiteratureChanged?(litId: string, patch: LiteraturePatch): void;
   onLiteratureRemovedFromBoard?(litId: string): void;
+  onAuxFeaturesChanged?(unlocked: boolean): void;
   report(e: unknown, prefix?: string): void;
   info(text: string): void;
 }
@@ -1591,10 +1598,12 @@ function SearchTab(p: Props) {
   const [litItems, setLitItems] = useState<LiteratureSummary[]>([]);
   const litSeq = useRef(0);
   const filtering = !!(tagId || unclassified || curationStatus);
+  const isCommandInput = isSearchCommandInput(q);
+  const isDebouncedCommand = isSearchCommandInput(dq);
   useEffect(() => {
     const text = dq.trim();
     const my = ++litSeq.current;
-    if (!text || filtering || getPreferredDriverType() === "dexie") {
+    if (!text || filtering || isCommandInput || isDebouncedCommand || getPreferredDriverType() === "dexie") {
       setLitItems([]);
       return;
     }
@@ -1602,7 +1611,7 @@ function SearchTab(p: Props) {
       .listLiterature({ q: text, limit: 50 })
       .then((r) => my === litSeq.current && setLitItems(r.items))
       .catch((e) => my === litSeq.current && p.report(e, "搜尋文獻失敗"));
-  }, [dq, filtering, p.version]);
+  }, [dq, filtering, isCommandInput, isDebouncedCommand, p.version]);
 
   // 快取白板與分組框拓撲資訊，聚合每張卡片的所在白板與分組框
   useEffect(() => {
@@ -1651,13 +1660,15 @@ function SearchTab(p: Props) {
   }, [p.previewCardId]);
 
   useEffect(() => {
+    // 輸入以 / 開頭時視為指令，跳過卡片搜尋查詢
+    if (isCommandInput || isDebouncedCommand) return;
     const my = ++seq.current;
     setState("loading");
     api
       .listCards({ q: dq, tag_id: tagId, unclassified, curation_status: curationStatus, limit: 200 })
       .then((r) => my === seq.current && (setItems(r.items), setState("idle")))
       .catch((e) => my === seq.current && (setErr(e instanceof Error ? e.message : String(e)), setState("error")));
-  }, [dq, tagId, unclassified, curationStatus, p.version]);
+  }, [dq, isCommandInput, isDebouncedCommand, tagId, unclassified, curationStatus, p.version]);
 
   useEffect(() => {
     if (!localPreviewId || !paneOpen) {
@@ -1764,6 +1775,24 @@ function SearchTab(p: Props) {
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+              if (!isSearchCommandInput(q)) return;
+              e.preventDefault();
+              const result = parseSearchCommand(q);
+              setQ("");
+              if (result.kind === "unlock") {
+                setAuxFeaturesUnlocked(true);
+                p.onAuxFeaturesChanged?.(isAuxFeaturesUnlocked(getPreferredDriverType() === "dexie"));
+                p.info("已開啟隱藏功能");
+              } else if (result.kind === "lock") {
+                setAuxFeaturesUnlocked(false);
+                p.onAuxFeaturesChanged?.(isAuxFeaturesUnlocked(getPreferredDriverType() === "dexie"));
+                p.info("已隱藏附屬功能");
+              } else {
+                p.info("指令無效");
+              }
+            }}
             placeholder="關鍵字或標籤別名搜尋卡片（含文獻）"
             aria-label="關鍵字搜尋"
             autoFocus

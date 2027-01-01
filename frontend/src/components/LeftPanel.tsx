@@ -1,9 +1,11 @@
 // @depends-on ./ChecklistModal.tsx (ChecklistModal)
 // @depends-on ./SyncModal.tsx (SyncModal)
+// @depends-on ../lib/featureFlags.ts (BoardUiMode)
 // @depends-on ../lib/storage/index.ts (getPreferredDriverType)
 // @depends-on ../api.ts (httpApi.launchPhysio)
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, httpApi } from "../api";
+import type { BoardUiMode } from "../lib/featureFlags";
 import { getPreferredDriverType } from "../lib/storage";
 import { buildTree, descendantIds, isSameAxisGroup, tagPath, type TreeNode } from "../lib/tree";
 import type { ArchivedQuestion, Axis, BoardSummary, CardSummary, CleanupResult, Tag } from "../types";
@@ -39,6 +41,10 @@ interface Props {
   graphOpen?: boolean;
   onOpenAnatomy?(): void;
   anatomyOpen?: boolean;
+  showBoardUi: boolean;
+  boardUiMode: BoardUiMode;
+  onChangeBoardUiMode(mode: BoardUiMode): void;
+  auxFeaturesUnlocked: boolean;
   onTagsChanged(): void;
   report(e: unknown, prefix?: string): void;
 }
@@ -1083,7 +1089,7 @@ export function LeftPanel(p: Props) {
         </section>
       )}
 
-      {isDexie && p.onOpenDaily && (
+      {isDexie && !p.showBoardUi && p.onOpenDaily && (
         <section>
           <div className="section-head">
             <h3>日誌</h3>
@@ -1410,7 +1416,7 @@ export function LeftPanel(p: Props) {
 
       <details className="side-group">
         <summary className="side-group-head">附屬功能</summary>
-        {!isDexie && (
+        {!isDexie && p.auxFeaturesUnlocked && (
           <div
             className={`row nav-row${checklistOpen ? " on" : ""}`}
           >
@@ -1424,7 +1430,7 @@ export function LeftPanel(p: Props) {
             </button>
           </div>
         )}
-        {p.onOpenAnatomy && (
+        {p.auxFeaturesUnlocked && p.onOpenAnatomy && (
           <div
             className={`row nav-row${p.anatomyOpen ? " on" : ""}`}
           >
@@ -1458,34 +1464,59 @@ export function LeftPanel(p: Props) {
             <Icon name="plus"/> 匯入考卷
           </button>
         </div>
-        <div className="row nav-row">
-          <button
-            type="button"
-            className="label"
-            disabled={launchingPhysio}
-            onClick={() => void openPhysio()}
-            title={isDexie ? "開啟個案管理系統（首次點擊設定網址）" : "按需啟動本機個案管理系統並開啟分頁"}
-          >
-            <Icon name="clipboard"/> {launchingPhysio ? "正在啟動個案管理系統…" : "個案管理系統"}
-          </button>
-          {isDexie && (
-            <span className="actions">
-              <button
-                type="button"
-                onClick={editPhysioUrl}
-                aria-label="設定個案管理系統網址"
-                title="設定個案管理系統網址"
-              >
-                <Icon name="pencil" size={12}/>
-              </button>
-            </span>
-          )}
-        </div>
+        {p.auxFeaturesUnlocked && (
+          <div className="row nav-row">
+            <button
+              type="button"
+              className="label"
+              disabled={launchingPhysio}
+              onClick={() => void openPhysio()}
+              title={isDexie ? "開啟個案管理系統（首次點擊設定網址）" : "按需啟動本機個案管理系統並開啟分頁"}
+            >
+              <Icon name="clipboard"/> {launchingPhysio ? "正在啟動個案管理系統…" : "個案管理系統"}
+            </button>
+            {isDexie && (
+              <span className="actions">
+                <button
+                  type="button"
+                  onClick={editPhysioUrl}
+                  aria-label="設定個案管理系統網址"
+                  title="設定個案管理系統網址"
+                >
+                  <Icon name="pencil" size={12}/>
+                </button>
+              </span>
+            )}
+          </div>
+        )}
       </details>
 
       <section>
         <div className="section-head">
           <h3>資料維護與同步</h3>
+        </div>
+        <div className="board-ui-mode-row">
+          <span className="muted">白板顯示模式</span>
+          <div className="view-switch board-ui-switch" role="group" aria-label="白板顯示模式">
+            {(
+              [
+                ["auto", "自動"],
+                ["show", "顯示"],
+                ["hide", "隱藏"],
+              ] as const
+            ).map(([modeKey, label]) => (
+              <button
+                key={modeKey}
+                type="button"
+                className={p.boardUiMode === modeKey ? "on" : ""}
+                aria-pressed={p.boardUiMode === modeKey}
+                onClick={() => p.onChangeBoardUiMode(modeKey)}
+                title={modeKey === "auto" ? "自動（依裝置偵測）" : `強制${label}白板`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="row">
           <button className="label" onClick={() => setSyncOpen(true)} aria-label="資料同步與備份">
@@ -1529,7 +1560,7 @@ export function LeftPanel(p: Props) {
         )}
       </section>
 
-      {checklistOpen && !isDexie && (
+      {checklistOpen && !isDexie && p.auxFeaturesUnlocked && (
         <ChecklistModal
           boards={p.boards}
           tags={p.tags}

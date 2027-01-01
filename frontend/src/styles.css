@@ -591,6 +591,9 @@ summary .add { float: right; border: 0; background: transparent; }
 .view-switch { display: inline-flex; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 2px; gap: 2px; }
 .view-switch button { border: 0; border-radius: 5px; padding: 3px 10px; font-size: 12px; background: transparent; }
 .view-switch button.on { background: var(--accent); color: #fff; font-weight: 600; }
+.board-ui-mode-row { display: flex; flex-direction: column; gap: 4px; padding: 4px 6px 6px; font-size: 11px; }
+.board-ui-switch { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; }
+.board-ui-switch button { padding: 3px 4px; font-size: 11px; }
 
 .concept-graph { position: absolute; inset: 0; z-index: 3; background: var(--bg); display: flex; flex-direction: column; overflow: hidden; }
 .graph-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 12px; z-index: 4; }

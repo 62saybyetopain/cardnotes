@@ -1177,7 +1177,7 @@ export class IndexedDbDriver implements StorageDriver {
     return { card_id, x, y, w: 280, h: null, z: 0 };
   }
 
-  async patchBoardCards(board_id: string, items: { card_id: string; x: number; y: number; w?: number; h?: number }[]): Promise<{ updated: number }> {
+  async patchBoardCards(board_id: string, items: { card_id: string; x: number; y: number; w?: number; h?: number | null }[]): Promise<{ updated: number }> {
     const now = utcNow();
     for (const item of items) {
       const match = await db.board_cards.where({ board_id, card_id: item.card_id }).first();

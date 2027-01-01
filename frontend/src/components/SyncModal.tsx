@@ -545,7 +545,7 @@ export async function restoreMissingMedia(
 }
 
 export function SyncModal({ onClose, onApplied, report, info }: Props) {
-  const isIpad = getPreferredDriverType() === "dexie";
+  const isDexie = getPreferredDriverType() === "dexie";
 
   // 共用金鑰與雲端忙碌狀態
   const [cloudBusy, setCloudBusy] = useState(false);
@@ -857,7 +857,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
   const [customCutoffLocal, setCustomCutoffLocal] = useState<string>("");
 
   const loadIpadCurrentPackage = useCallback(async () => {
-    if (!isIpad) return;
+    if (!isDexie) return;
     try {
       // 原因:卡片資料與基準一起載入並同批設定，避免基準尚未就緒時短暫把全部卡片判為「符合條件」。
       const [data, base] = await Promise.all([storage.syncExport(), loadIpadBaseline()]);
@@ -867,7 +867,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
     } catch (e) {
       report(e, "讀取 iPad 本機資料失敗");
     }
-  }, [isIpad, report]);
+  }, [isDexie, report]);
 
   useEffect(() => {
     void loadIpadCurrentPackage();
@@ -1052,7 +1052,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
   }, [customCutoffLocal, ipadBaseline, ipadFullPkg, onlyChangedAfterBaseline]);
 
   const loadLocalBlobForCurrentDevice = async (id: string): Promise<Blob | null> => {
-    if (isIpad) {
+    if (isDexie) {
       const drv = storage as unknown as { getMediaBlob?: (mid: string) => Promise<Blob | null> };
       return typeof drv.getMediaBlob === "function" ? await drv.getMediaBlob(id) : null;
     }
@@ -1346,9 +1346,9 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
     if (!ensureCloudReady("上傳備份快照至 Drive")) return;
     setCloudBusy(true);
     try {
-      const data = isIpad ? await storage.syncExport() : await api.syncExport();
+      const data = isDexie ? await storage.syncExport() : await api.syncExport();
       const dateStr = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-      const fileName = `cardboard-snapshot-${isIpad ? "ipad" : "pc"}-${dateStr}.json`;
+      const fileName = `cardboard-snapshot-${isDexie ? "ipad" : "pc"}-${dateStr}.json`;
       const rep = await uploadBackupSnapshotToCloud(
         data,
         fileName,
@@ -1656,7 +1656,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
         <div className="sync-head">
           <div className="sync-head-title">
             <h4>資料同步與備份</h4>
-            <span className="facet-badge">{isIpad ? "iPad" : "電腦版"}</span>
+            <span className="facet-badge">{isDexie ? "網頁／iPad" : "電腦版"}</span>
           </div>
           <div className="sync-head-actions">
             <button type="button" className="icon-btn" onClick={onClose} aria-label="關閉視窗">
@@ -1665,7 +1665,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
           </div>
         </div>
 
-        {!isIpad && (
+        {!isDexie && (
           <>
             <div className="sync-section">
               <div className="sync-section-title">與 iPad 同步</div>
@@ -2055,7 +2055,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
                       </span>
                     </div>
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      {isIpad ? (
+                      {isDexie ? (
                         <button
                           type="button"
                           className="primary"
@@ -2094,7 +2094,7 @@ export function SyncModal({ onClose, onApplied, report, info }: Props) {
         </div>
         </details>
 
-        {isIpad ? (
+        {isDexie ? (
           /* ==================== iPad 專屬介面 ==================== */
           <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 6 }}>
             <div className="resolve-box" style={{ padding: 12 }}>

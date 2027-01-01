@@ -197,7 +197,7 @@ export interface StorageDriver {
   deleteBoard(id: string): Promise<{ deleted: boolean }>;
   getBoard(id: string): Promise<BoardData>;
   addToBoard(board_id: string, card_id: string, x: number, y: number): Promise<Omit<BoardCard, "title" | "body" | "updated_at">>;
-  patchBoardCards(board_id: string, items: { card_id: string; x: number; y: number; w?: number; h?: number }[]): Promise<{ updated: number }>;
+  patchBoardCards(board_id: string, items: { card_id: string; x: number; y: number; w?: number; h?: number | null }[]): Promise<{ updated: number }>;
   removeFromBoard(board_id: string, card_id: string): Promise<{ removed: boolean }>;
   createBoardGroup(board_id: string, body: { label?: string; x: number; y: number; w?: number; h?: number; color?: string }): Promise<BoardGroup>;
   patchBoardGroup(board_id: string, group_id: string, patch: { label?: string; x?: number; y?: number; w?: number; h?: number; color?: string }): Promise<BoardGroup>;

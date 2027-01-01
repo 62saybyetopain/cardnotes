@@ -2,24 +2,25 @@
 // @depends-on ./components/Editor.tsx (onReturnToBoard：經 RightPanel.tsx 的 CardEditorPane → ContentTab 傳入 Editor；只有中央編輯器傳，值必須與「← 返回」按鈕同一個 closeCenterEditor，兩條退出路徑才一致)
 // @depends-on ./components/RightPanel.tsx (Filter：loadSavedView 逐欄位白名單還原，Filter 新增欄位時要同步改，否則重整後該欄位會被丟掉)
 // @depends-on ./components/RightPanel.tsx (NoteEditorPane 以 boardId＋noteId 查白板的 notes；靈感筆記 "note:<id>" 只屬於一塊白板，切換 boardId 必須經 changeBoard 清掉 selected 的 note: 選取，否則會拿舊白板的 noteId 查新白板並誤報找不到)
-// @depends-on ./lib/device.ts (initDeviceEnvironment)
+// @depends-on ./lib/featureFlags.ts (BoardUiMode, ViewMode, isAuxFeaturesUnlocked, readBoardUiMode, resolveSafeViewMode, resolveShowBoardUi, saveBoardUiMode)
+// @depends-on ./lib/storage/index.ts (getPreferredDriverType)
 // @depends-on ./components/IPadCardView.tsx (IPadCardView)
 // @depends-on ./components/IPadCardView.tsx (卡片冊顯示內文時 body 優先於 snippet：onSaved 更新 ipadCardList 必須同時寫 body 與 snippet；只改 snippet 會讓有 body 的項目〔listCards 分支〕顯示舊內文，沒有 body 的項目〔白板分支，snippet 即全文〕則被截成 160 字)
 // @depends-on ./components/Board.tsx (toolsSlot：App 工具列提供的容器，Board 以 createPortal 把「定位／自動對齊」渲染進去；toolsOpen 只控制容器的展開動畫)
 // @depends-on ./styles.css (.tools-dock / .tools-slide 及其內部 button 樣式)
 // @depends-on ./components/DailyReview.tsx (DailyReview：只在 viewMode === "daily" 掛載；此視圖不渲染右側面板，grid 欄位與 right-closed 都改看 showRight)
-// @depends-on ./styles.css (.center-topbar[data-view]：日誌與卡片冊視圖隱藏頂欄的「新增卡片」與「收合右側面板」；.center-stage 是所有滿版視圖的定位容器；.app.standalone 只有獨立模式才為左側收合鈕預留左邊距)
-// @depends-on ./components/LiteraturePicker.tsx (白板工具列的「加入文獻」：自己管理選單與清單的開關；選定後經 onPick 轉給 BoardHandle.addLiterature，新建後經 onCreated 交給 onLiteratureCreated)
+// @depends-on ./styles.css (.center-topbar[data-view]：日誌與卡片冊視圖隱藏頂欄的「新增卡片」與「收合右側面板」；.center-stage 是所有滿版視圖的定位容器；.app.standalone 在白板 UI 隱藏時為左側收合鈕預留左邊距)
+// @depends-on ./components/LiteraturePicker.tsx (白板工具列的「加入文獻」：僅 !isDexie 掛載；選定後經 onPick 轉給 BoardHandle.addLiterature，新建後經 onCreated 交給 onLiteratureCreated)
 // @depends-on ./components/Board.tsx (BoardHandle.addLiterature 回傳 true＝文獻已在白板上、false＝沒放上；onLiteratureCreated 依此決定要不要開中央編輯，改回 void 會讓失敗時也開編輯器)
-// @depends-on ./components/LiteratureLibrary.tsx (LiteratureLibrary：只在 viewMode === "literature" 掛載；focusId 由卡片側經 LiteratureField 的 requestOpenLiterature 觸發，顯示後由 onFocusConsumed 清除；onEditInCenter 以 lit:<id> 呼叫 openCardInCenter，要求 CardEditorPane 能以 lit: 前綴載入文獻；literatureTick 由 onLiteratureChanged 遞增，不可改用 bump，否則 CardEditorPane 會在每次存檔後重載)
-// @depends-on ./components/RightPanel.tsx (onCenterLiteratureChanged 遞增 centerSaveTick 供右側面板重建最新文獻快照；onLiteratureRemovedFromBoard 移除畫布節點、清除選取並關閉中央編輯返回白板)
+// @depends-on ./components/LiteratureLibrary.tsx (LiteratureLibrary：只在 !isDexie && viewMode === "literature" 掛載；focusId 由卡片側經 LiteratureField 的 requestOpenLiterature 觸發，顯示後由 onFocusConsumed 清除；onEditInCenter 以 lit:<id> 呼叫 openCardInCenter，要求 CardEditorPane 能以 lit: 前綴載入文獻；literatureTick 由 onLiteratureChanged 遞增，不可改用 bump，否則 CardEditorPane 會在每次存檔後重載)
+// @depends-on ./components/RightPanel.tsx (onCenterLiteratureChanged 遞增 centerSaveTick 供右側面板重建最新文獻快照；onLiteratureRemovedFromBoard 移除畫布節點、清除選取並關閉中央編輯返回白板；onAuxFeaturesChanged 同步隱藏附屬功能解鎖狀態)
 // @depends-on ./components/LiteratureField.tsx (subscribeOpenLiterature：App 必須訂閱，否則卡片側「開啟文獻」會丟錯)
 // @depends-on ./lib/mediaSource.ts (subscribeMediaPrefetch：顯示 iPad／網頁端背景補圖進度與錯誤提示)
-// @depends-on ./features/anatomy/AnatomyPage.tsx (LazyAnatomyPage：僅在 viewMode === "anatomy" 掛載並以 React.lazy 延遲載入 Three.js；整頁接管視窗，showLeft／showRight 皆排除 "anatomy"，並傳入 onBackToBoard、editorOpen、cardSyncTick)
+// @depends-on ./features/anatomy/AnatomyPage.tsx (LazyAnatomyPage：僅在 auxFeaturesUnlocked && viewMode === "anatomy" 掛載並以 React.lazy 延遲載入 Three.js；整頁接管視窗，showLeft／showRight 皆排除 "anatomy"，並傳入 onBackToBoard、editorOpen、cardSyncTick)
 // @depends-on ./styles.css (.center-topbar[data-view="anatomy"] 隱藏規則與 .center-editor 的 z-index 需高於 .anatomy-view)
-// @depends-on ./components/LeftPanel.tsx (onOpenAnatomy／anatomyOpen：LeftPanel 沒收到 onOpenAnatomy 就不渲染 3D 入口；App 在獨立模式必須不傳，因為獨立模式的 viewMode 不可為 "anatomy"，否則會落入卡片冊分支且右欄被關)
-// @depends-on ./components/ActivityReminderModal.tsx (僅桌面端 !isStandalone 掛載於頂層，觸發全站待辦與每日維持預約彈窗)
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+// @depends-on ./components/LeftPanel.tsx (onOpenAnatomy／anatomyOpen：LeftPanel 僅在 auxFeaturesUnlocked 且有 onOpenAnatomy 時渲染 3D 入口)
+// @depends-on ./components/ActivityReminderModal.tsx (僅本機後端 !isDexie 掛載於頂層，觸發全站待辦與每日維持預約彈窗)
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   cancelBackgroundMediaPrefetch,
   dismissMediaPrefetchStatus,
@@ -42,7 +43,16 @@ import { CardOpenProvider, notifyCardDeleted, notifyCardTitleUpdated } from "./c
 import { MindMapOverview } from "./components/MindMapOverview";
 import { CardEditorPane, RightPanel, type Filter, type LiteraturePatch, type TabKey } from "./components/RightPanel";
 import { SketchWarehouseView } from "./components/SketchWarehouseView";
-import { initDeviceEnvironment } from "./lib/device";
+import {
+  isAuxFeaturesUnlocked,
+  readBoardUiMode,
+  resolveSafeViewMode,
+  resolveShowBoardUi,
+  saveBoardUiMode,
+  type BoardUiMode,
+  type ViewMode,
+} from "./lib/featureFlags";
+import { getPreferredDriverType } from "./lib/storage";
 import { SKETCH_TEMPLATES } from "./lib/sketchTemplates";
 import { useNotify } from "./notify";
 import type { BoardLink, BoardSummary, CardDetail, CardSummary, RelationType, Tag } from "./types";
@@ -50,7 +60,6 @@ import type { BoardLink, BoardSummary, CardDetail, CardSummary, RelationType, Ta
 const LazyAnatomyPage = lazy(() => import("./features/anatomy/AnatomyPage"));
 
 const VIEW_KEY = "cardboard:view";
-type ViewMode = "board" | "graph" | "cards" | "daily" | "literature" | "mindmap" | "sketch" | "activity" | "anatomy";
 
 // 還原重新整理前的白板、視圖與篩選；欄位型別不符一律丟棄，退回預設
 function loadSavedView(): { boardId: string | null; viewMode: ViewMode; filter: Filter } {
@@ -87,7 +96,10 @@ function loadSavedView(): { boardId: string | null; viewMode: ViewMode; filter: 
 export default function App() {
   const { report, info } = useNotify();
   const boardRef = useRef<BoardHandle>(null);
-  const [isStandalone] = useState<boolean>(() => initDeviceEnvironment());
+  const isDexie = getPreferredDriverType() === "dexie";
+  const [boardUiMode, setBoardUiMode] = useState<BoardUiMode>(() => readBoardUiMode());
+  const showBoardUi = useMemo(() => resolveShowBoardUi({ boardUiMode }), [boardUiMode]);
+  const [auxFeaturesUnlocked, setAuxFeaturesUnlocked] = useState<boolean>(() => isAuxFeaturesUnlocked(isDexie));
   const [tags, setTags] = useState<Tag[]>([]);
   const [unclassified, setUnclassified] = useState(0);
   const [inboxCount, setInboxCount] = useState(0);
@@ -102,9 +114,7 @@ export default function App() {
   const [literatureFocusId, setLiteratureFocusId] = useState<string | null>(null);
   const [literatureTick, setLiteratureTick] = useState(0);
   const [viewMode, setViewMode] = useState<ViewMode>(() =>
-    isStandalone && (initialView.viewMode === "activity" || initialView.viewMode === "anatomy")
-      ? "cards"
-      : initialView.viewMode,
+    resolveSafeViewMode(initialView.viewMode, { isDexie, showBoardUi, auxFeaturesUnlocked }),
   );
   const [filter, setFilter] = useState<Filter>(initialView.filter);
   const [tab, setTab] = useState<TabKey>("content");
@@ -138,6 +148,38 @@ export default function App() {
   const bump = useCallback(() => setVersion((v) => v + 1), []);
 
   useEffect(() => subscribeMediaPrefetch(setMediaPrefetch), []);
+
+  useEffect(() => {
+    setViewMode((cur) => {
+      const safe = resolveSafeViewMode(cur, { isDexie, showBoardUi, auxFeaturesUnlocked });
+      return safe === cur ? cur : safe;
+    });
+  }, [isDexie, showBoardUi, auxFeaturesUnlocked]);
+
+  const handleChangeBoardUiMode = useCallback(
+    (nextMode: BoardUiMode) => {
+      saveBoardUiMode(nextMode);
+      setBoardUiMode(nextMode);
+      const nextShowBoardUi = resolveShowBoardUi({ boardUiMode: nextMode });
+      setViewMode((cur) =>
+        resolveSafeViewMode(cur, { isDexie, showBoardUi: nextShowBoardUi, auxFeaturesUnlocked }),
+      );
+    },
+    [isDexie, auxFeaturesUnlocked],
+  );
+
+  const handleAuxFeaturesChanged = useCallback(
+    (unlocked: boolean) => {
+      const nextUnlocked = isDexie ? unlocked : true;
+      setAuxFeaturesUnlocked(nextUnlocked);
+      if (!nextUnlocked) {
+        setViewMode((cur) =>
+          resolveSafeViewMode(cur, { isDexie, showBoardUi, auxFeaturesUnlocked: false }),
+        );
+      }
+    },
+    [isDexie, showBoardUi],
+  );
 
   useEffect(() => {
     try {
@@ -283,9 +325,9 @@ export default function App() {
     };
   }, [refreshTags, refreshBoards, refreshIpadCards]);
 
-  // ---- 電腦版：定時自動備份至本機固定檔案（含開機錯時補償 Catch-up）----
+  // ---- 本機後端模式：定時自動備份至本機固定檔案（含開機錯時補償 Catch-up）----
   useEffect(() => {
-    if (!booted || isStandalone) return;
+    if (!booted || isDexie) return;
 
     // 原因：失敗不會更新上次備份時間，此檢查每 60 秒重試一次；不加旗標同一個錯誤會每分鐘跳一次。
     let failureReported = false;
@@ -353,7 +395,7 @@ export default function App() {
     // 2. 每 60 秒定期輪詢一次時間
     const timer = setInterval(() => void runBackupCheck(), 60000);
     return () => clearInterval(timer);
-  }, [booted, isStandalone, report]);
+  }, [booted, isDexie, report]);
 
   const selectCard = useCallback(
     (id: string | null) => {
@@ -421,8 +463,8 @@ export default function App() {
   const createCard = async () => {
     try {
       const card = await api.createCard(filter.tagId ? [filter.tagId] : []);
-      if (isStandalone) {
-        // 網頁／iPad 版：新增後直接進中央編輯
+      if (!showBoardUi) {
+        // 隱藏白板時（卡片冊檢視）：新增後直接進中央編輯
         openCardInCenter(card.id);
       } else {
         setRightOpen(true);
@@ -661,7 +703,7 @@ export default function App() {
   return (
     <CardOpenProvider onOpenCard={openCardPreview}>
       <div
-        className={`app${showLeft ? "" : " left-closed"}${showRight ? "" : " right-closed"}${isStandalone ? " standalone" : ""}`}
+        className={`app${showLeft ? "" : " left-closed"}${showRight ? "" : " right-closed"}${showBoardUi ? "" : " standalone"}`}
         style={{
           gridTemplateColumns: `${showLeft ? "260px" : "0px"} 1fr${showRight ? ` ${rightWidth}px` : ""}`,
         }}
@@ -707,14 +749,18 @@ export default function App() {
           }}
           sketchOpen={viewMode === "sketch"}
           onOpenAnatomy={
-            isStandalone
-              ? undefined
-              : () => {
+            auxFeaturesUnlocked
+              ? () => {
                   setViewMode("anatomy");
                   setCenterEditing(false);
                 }
+              : undefined
           }
           anatomyOpen={viewMode === "anatomy"}
+          showBoardUi={showBoardUi}
+          boardUiMode={boardUiMode}
+          onChangeBoardUiMode={handleChangeBoardUiMode}
+          auxFeaturesUnlocked={auxFeaturesUnlocked}
           onFilter={(f) => {
             setFilter(f);
             setViewMode("cards");
@@ -724,9 +770,9 @@ export default function App() {
           report={report}
         />
         <main className="center">
-          {isStandalone && collapsedBar}
+          {!showBoardUi && collapsedBar}
 
-          {!isStandalone && (
+          {showBoardUi && (
             <div className="center-topbar" data-view={viewMode}>
               {collapsedBar}
               <div
@@ -755,13 +801,15 @@ export default function App() {
                 >
                   今日總結
                 </button>
-                <button
-                  className={viewMode === "activity" ? "on" : ""}
-                  onClick={() => switchView("activity")}
-                  title="行動軌跡（貢獻熱力圖、本週節奏與知識庫結構趨勢）"
-                >
-                  行動軌跡
-                </button>
+                {!isDexie && (
+                  <button
+                    className={viewMode === "activity" ? "on" : ""}
+                    onClick={() => switchView("activity")}
+                    title="行動軌跡（貢獻熱力圖、本週節奏與知識庫結構趨勢）"
+                  >
+                    行動軌跡
+                  </button>
+                )}
               </div>
               {!centerEditing && viewMode === "board" && boardId && (
                 <div className="tools-dock">
@@ -892,7 +940,7 @@ export default function App() {
                   </div>
                 </>
               )}
-              {!centerEditing && viewMode === "board" && boardId && (
+              {!isDexie && !centerEditing && viewMode === "board" && boardId && (
                 <LiteraturePicker
                   onPick={(id) => void boardRef.current?.addLiterature(id)}
                   onCreated={(id) => void onLiteratureCreated(id)}
@@ -959,7 +1007,18 @@ export default function App() {
               report={report}
               info={info}
             />
-          ) : !isStandalone && viewMode !== "cards" ? (
+          ) : viewMode === "anatomy" && auxFeaturesUnlocked ? (
+            <Suspense
+              fallback={<div className="boot">載入 3D 解剖模組…</div>}
+            >
+              <LazyAnatomyPage
+                onBackToBoard={() => switchView(showBoardUi ? "board" : "cards")}
+                onOpenCard={openCardInCenter}
+                editorOpen={centerEditing}
+                cardSyncTick={version + centerSaveTick}
+              />
+            </Suspense>
+          ) : showBoardUi && viewMode !== "cards" ? (
             <>
               <Board
                 ref={boardRef}
@@ -982,7 +1041,7 @@ export default function App() {
                 report={report}
                 info={info}
               />
-              {!centerEditing && viewMode === "graph" && (
+              {!isDexie && !centerEditing && viewMode === "graph" && (
                 <ConceptGraph
                   selectedTagId={filter.tagId}
                   version={version}
@@ -998,7 +1057,7 @@ export default function App() {
                   report={report}
                 />
               )}
-              {viewMode === "literature" && (
+              {!isDexie && viewMode === "literature" && (
                 <LiteratureLibrary
                   version={version}
                   focusId={literatureFocusId}
@@ -1022,7 +1081,7 @@ export default function App() {
                   info={info}
                 />
               )}
-              {viewMode === "activity" && (
+              {!isDexie && viewMode === "activity" && (
                 <ActivityView
                   version={version}
                   centerEditing={centerEditing}
@@ -1030,18 +1089,6 @@ export default function App() {
                   onOpenLiterature={openLiterature}
                   report={report}
                 />
-              )}
-              {viewMode === "anatomy" && (
-                <Suspense
-                  fallback={<div className="boot">載入 3D 解剖模組…</div>}
-                >
-                  <LazyAnatomyPage
-                    onBackToBoard={() => switchView("board")}
-                    onOpenCard={openCardInCenter}
-                    editorOpen={centerEditing}
-                    cardSyncTick={version + centerSaveTick}
-                  />
-                </Suspense>
               )}
             </>
           ) : viewMode === "daily" ? (
@@ -1062,10 +1109,14 @@ export default function App() {
               tags={tags}
               rightOpen={rightOpen}
               onToggleRight={() => setRightOpen((o) => !o)}
-              onBackToBoard={() => {
-                setViewMode("board");
-                setFilter({});
-              }}
+              onBackToBoard={
+                showBoardUi
+                  ? () => {
+                      setViewMode("board");
+                      setFilter({});
+                    }
+                  : undefined
+              }
               onSelectCard={selectCard}
               onOpenCard={openCardInCenter}
               onCreateCard={() => void createCard()}
@@ -1083,13 +1134,13 @@ export default function App() {
             <div className="center-editor" role="region" aria-label="中央編輯視窗">
               <div
                 className="center-editor-head"
-                style={isStandalone || viewMode === "cards" ? { paddingRight: 16 } : undefined}
+                style={!showBoardUi || viewMode === "cards" ? { paddingRight: 16 } : undefined}
               >
                 <button
                   onClick={closeCenterEditor}
                   title="返回（Esc）"
                 >
-                  ← 返回{viewMode === "daily" ? "今日總結" : viewMode === "activity" ? "行動軌跡" : viewMode === "anatomy" ? "3D 解剖" : isStandalone ? "卡片冊" : viewMode === "graph" ? "概念圖譜" : viewMode === "literature" ? "文獻庫" : "白板"}
+                  ← 返回{viewMode === "daily" ? "今日總結" : viewMode === "activity" ? "行動軌跡" : viewMode === "anatomy" ? "3D 解剖" : !showBoardUi ? "卡片冊" : viewMode === "graph" ? "概念圖譜" : viewMode === "literature" ? "文獻庫" : "白板"}
                 </button>
                 <span className="muted">
                   {selected.startsWith("note:")
@@ -1097,9 +1148,9 @@ export default function App() {
                     : selected.startsWith("lit:")
                       ? "文獻編輯模式"
                       : "卡片編輯模式"}
-                  （按 Esc 返回{viewMode === "daily" ? "今日總結" : viewMode === "activity" ? "行動軌跡" : viewMode === "anatomy" ? "3D 解剖" : isStandalone ? "卡片冊" : viewMode === "literature" ? "文獻庫" : "白板"}）
+                  （按 Esc 返回{viewMode === "daily" ? "今日總結" : viewMode === "activity" ? "行動軌跡" : viewMode === "anatomy" ? "3D 解剖" : !showBoardUi ? "卡片冊" : viewMode === "literature" ? "文獻庫" : "白板"}）
                 </span>
-                {(isStandalone || viewMode === "cards") && viewMode !== "daily" && (
+                {(!showBoardUi || viewMode === "cards") && viewMode !== "daily" && (
                   <button
                     type="button"
                     className="toggle-right"
@@ -1171,6 +1222,7 @@ export default function App() {
             onNoteChanged={onNoteChanged}
             onLiteratureChanged={onLiteratureChanged}
             onLiteratureRemovedFromBoard={onLiteratureRemovedFromBoard}
+            onAuxFeaturesChanged={handleAuxFeaturesChanged}
             onTagsChanged={onTagsChanged}
             onOpenBoard={(id) => {
               changeBoard(id);
@@ -1231,7 +1283,7 @@ export default function App() {
           )}
         </div>
       )}
-      {!isStandalone && (
+      {!isDexie && (
         <ActivityReminderModal onActivityChanged={bump} report={report}/>
       )}
     </CardOpenProvider>
